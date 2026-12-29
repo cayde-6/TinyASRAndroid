@@ -14,7 +14,7 @@ jobs:
       - name: Install SDK and NDK
         run: bash Scripts/setup-android-ci.sh
       - name: Build AAR
-        run: ./gradlew :tinyasr:assembleRelease :tinyasr:assembleDebugAndroidTest :tinyasr:publishReleasePublicationToStagingRepository
+        run: ./gradlew -PbenchmarkEnabled :tinyasr:assembleRelease :tinyasr:assembleDebugAndroidTest :tinyasr:publishReleasePublicationToStagingRepository :benchmark:assembleRelease :benchmark:assembleReleaseAndroidTest
       - name: Verify release contents
         run: |
           unzip -l tinyasr/build/outputs/aar/tinyasr-release.aar | tee /tmp/aar.txt

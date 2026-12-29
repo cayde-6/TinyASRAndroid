@@ -8,3 +8,7 @@ Models/
 *.iml
 # Built artifacts must be released separately.
 *.aar
+
+# Local benchmark recordings and machine-generated reports (curated reports are committed).
+Benchmarks/fixtures/
+.benchmark-results/

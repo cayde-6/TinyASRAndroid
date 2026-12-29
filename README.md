@@ -123,6 +123,11 @@ Tests exercise native model load, supported languages, invalid language/PCM, str
 
 Initial release verification (2026-12-29): 8/8 instrumentation tests passed on the Android 15 (API 35) arm64 emulator on Apple silicon. The release AAR was built for both ABIs, and ELF LOAD segments were checked for 16 KiB alignment. A physical Android device and execution on x86_64 have not been tested.
 
+## Performance benchmark
+
+See [Android benchmark methodology, reproducible harness and measured reports](Benchmarks/README.md).
+These measurements use the Release AAR and an Android emulator; they are not physical handset benchmarks.
+
 ## License
 
 Apache-2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). Upstream code is pinned to `c2e03f26442ab2e4b9e14c3919a85eede2f86d84` and the [models](https://huggingface.co/TelegramMessenger/TinyASR) to `0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239`. Model weights are licensed separately under Apache-2.0; Silero VAD is MIT. Rust standard library notices are in `ThirdParty/Rust`. This project is not affiliated with Telegram.
