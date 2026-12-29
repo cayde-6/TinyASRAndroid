@@ -9,12 +9,16 @@ An independent Kotlin/JNI wrapper for Telegram's [TinyASR](https://github.com/dk
 - Java/Kotlin resource ownership via `Closeable`; independent recognizers retain their model until they are closed.
 - No external inference dependencies; JNI links the upstream Rust runtime statically. A Kotlin 2.2+ compatible toolchain and Kotlin standard library are required.
 
-## Gradle dependency
+## Quick Start
+
+This example installs the released package, prepares the English/Russian/Ukrainian model, and recognizes a short **real 16 kHz mono PCM WAV** completely offline. It assumes an Android application module named `app`, Android API 23+ and a Kotlin 2.2+ compatible toolchain. The model files are separate downloads; the library never downloads them automatically.
+
+### 1. Install the dependency
 
 The public Maven-format repository is hosted on this repository's `maven` branch.
-No account, token or JitPack build is needed. This is a project-hosted Maven repository, not Maven Central.
+No account, token or JitPack build is needed. It is a project-hosted Maven repository, not Maven Central.
 
-In `settings.gradle.kts`:
+In your app project's `settings.gradle.kts` (merge into its existing repositories):
 
 ```kotlin
 dependencyResolutionManagement {
@@ -29,7 +33,7 @@ dependencyResolutionManagement {
 }
 ```
 
-In the app module:
+In `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
@@ -37,14 +41,217 @@ dependencies {
 }
 ```
 
-Version 0.1.2 uses Maxim Egorov's personal GitHub Maven coordinates and a matching
-Kotlin/Java namespace, `io.github.cayde6.tinyasr` (Java identifiers cannot contain a hyphen).
-If upgrading from 0.1.1, update the dependency and imports; the existing 0.1.1 release
-remains available. Do not include both library versions in a single application.
+Kotlin/Java imports use `io.github.cayde6.tinyasr` (Java identifiers cannot contain a hyphen). If upgrading from 0.1.1, update the dependency and imports; do not include both library versions in the same application.
 
-## Use the AAR directly
+### 2. Download models and prepare the sample audio
 
-Download `tinyasr-0.1.2.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases), put it in the app module's `libs/`, and add:
+From **your Android application project's root**, run these commands in Bash (Git, curl, gzip and Python 3 are needed):
+
+```sh
+HELPER="$(mktemp -d)"
+git clone --branch v0.1.2 --depth 1 https://github.com/cayde-6/TinyASRAndroid.git "$HELPER"
+bash "$HELPER/Scripts/download-models.sh" en-ru-uk
+
+ASSETS=app/src/main/assets/tinyasr
+mkdir -p "$ASSETS"
+cp "$HELPER/Models/en-ru-uk.tzf" "$HELPER/Models/silero_vad.onnx" "$ASSETS/"
+
+# The release includes synthetic speech in raw little-endian PCM16.
+# Wrap it in a standard WAV container without changing the samples.
+python3 - "$HELPER/tinyasr/src/androidTest/assets/english.pcm" "$ASSETS/sample.wav" <<'PY'
+from pathlib import Path
+import sys, wave
+pcm = Path(sys.argv[1]).read_bytes()
+assert pcm and len(pcm) % 2 == 0
+with wave.open(sys.argv[2], "wb") as audio:
+    audio.setnchannels(1)
+    audio.setsampwidth(2)
+    audio.setframerate(16000)
+    audio.writeframes(pcm)
+PY
+```
+
+The pinned helper downloads and **decompresses both** `en-ru-uk.tzf.gz` and `silero_vad.onnx.gz` from the pinned upstream model revision. Your three resulting assets should be:
+
+```text
+app/src/main/assets/tinyasr/
+  en-ru-uk.tzf
+  silero_vad.onnx
+  sample.wav
+```
+
+The sample says “The quick brown fox jumps over the lazy dog.” Model and VAD together are about 38.6 MiB decompressed; the sample assets are bundled into your app only for this tutorial. Production apps can choose their own download/extraction/cache strategy instead.
+
+### 3. Run one local transcription
+
+Create `app/src/main/java/com/example/tinyasrquickstart/TinyASRQuickStart.kt`. The example copies the assets into app-private storage on first use because the native model loader expects normal file paths. It then reads a standard uncompressed WAV with signed little-endian PCM16, mono, 16 kHz and feeds bounded Float32 chunks to the file recognizer.
+
+```kotlin
+package com.example.tinyasrquickstart
+
+import android.content.Context
+import io.github.cayde6.tinyasr.Model
+import io.github.cayde6.tinyasr.Word
+import java.io.File
+import java.io.RandomAccessFile
+
+object TinyASRQuickStart {
+    // One versioned directory for this model revision; app owns caching policy.
+    @Synchronized
+    private fun assetFile(context: Context, name: String): File {
+        val directory = File(context.filesDir, "tinyasr/0.1.2")
+        check(directory.isDirectory || directory.mkdirs())
+        val destination = File(directory, name)
+        if (destination.isFile && destination.length() > 0) return destination
+
+        // Finish copying before installing the file, so an interrupted copy
+        // does not leave a partial file at the final path.
+        val temporary = File.createTempFile(name, ".tmp", directory)
+        try {
+            context.assets.open("tinyasr/$name").use { input ->
+                temporary.outputStream().use { output -> input.copyTo(output) }
+            }
+            check(temporary.length() > 0)
+            check(temporary.renameTo(destination)) { "Could not install $name" }
+        } finally {
+            temporary.delete()
+        }
+        return destination
+    }
+
+    // A small, strict reader for 16 kHz mono RIFF/WAVE PCM16 only.
+    // Skips other RIFF chunks and validates encoding before reading samples.
+    private fun forEachPcmChunk(file: File, consume: (FloatArray) -> Unit) {
+        RandomAccessFile(file, "r").use { input ->
+            fun tag() = ByteArray(4).also(input::readFully).toString(Charsets.US_ASCII)
+            fun u16() = input.readUnsignedByte() or (input.readUnsignedByte() shl 8)
+            fun u32() = u16().toLong() or (u16().toLong() shl 16)
+
+            require(tag() == "RIFF") { "Not a RIFF WAV" }
+            val riffEnd = 8L + u32()
+            require(riffEnd in 12L..input.length() && tag() == "WAVE")
+            var formatFound = false
+            while (input.filePointer + 8 <= riffEnd) {
+                val id = tag()
+                val size = u32()
+                val start = input.filePointer
+                require(size <= riffEnd - start) { "Truncated WAV chunk" }
+                if (id == "fmt ") {
+                    require(size >= 16)
+                    val format = u16()
+                    val channels = u16()
+                    val rate = u32()
+                    u32() // byte rate
+                    val blockAlign = u16()
+                    val bits = u16()
+                    require(format == 1 && channels == 1 && rate == 16000L &&
+                            blockAlign == 2 && bits == 16) {
+                        "Expected PCM16 little-endian, 16 kHz, mono"
+                    }
+                    formatFound = true
+                } else if (id == "data") {
+                    require(formatFound && size > 0 && size % 2L == 0L)
+                    var remaining = size / 2L
+                    val bytes = ByteArray(3200 * 2)
+                    while (remaining > 0) {
+                        val frames = minOf(remaining, 3200L).toInt()
+                        input.readFully(bytes, 0, frames * 2)
+                        consume(FloatArray(frames) { i ->
+                            val lo = bytes[i * 2].toInt() and 0xff
+                            val hi = bytes[i * 2 + 1].toInt() shl 8
+                            (lo or hi).toShort() / 32768f
+                        })
+                        remaining -= frames
+                    }
+                    return
+                }
+                input.seek(start + size + size % 2L)
+            }
+            error("Missing WAV data chunk")
+        }
+    }
+
+    // Synchronous I/O and inference: call on a worker thread.
+    fun transcribeSample(context: Context): String {
+        val asr = assetFile(context, "en-ru-uk.tzf")
+        val vad = assetFile(context, "silero_vad.onnx")
+        val wav = assetFile(context, "sample.wav")
+
+        return Model(asr, vad).use { model ->
+            model.makeFileRecognizer(language = "en").use { recognizer ->
+                val words = mutableListOf<Word>()
+                forEachPcmChunk(wav) { pcm -> words += recognizer.push(pcm) }
+                words += recognizer.finish()
+                Word.render(words)
+            }
+        }
+    }
+}
+```
+
+For example, from your Activity or other app code launch a background task:
+
+```kotlin
+Thread {
+    val text = com.example.tinyasrquickstart.TinyASRQuickStart.transcribeSample(applicationContext)
+    android.util.Log.i("TinyASR", text)
+}.start()
+```
+
+This sample reader intentionally accepts **RIFF/WAVE PCM format 1, 16 kHz mono signed 16-bit little-endian** only. TinyASRAndroid does not decode arbitrary MP3, AAC, stereo WAV or resample audio. Use your app's media-decoding and resampling pipeline first (for example Android MediaCodec plus conversion), then pass mono 16 kHz finite Float32 samples in `[-1, 1]`. For a local file, an external converter such as ffmpeg can create compatible WAV:
+
+```sh
+ffmpeg -i recording.mp3 -ar 16000 -ac 1 -c:a pcm_s16le recording.wav
+```
+
+### 4. Verify with a model-backed instrumentation test
+
+In `app/build.gradle.kts`, add the test runner and dependencies if your app does not have them:
+
+```kotlin
+android {
+    defaultConfig {
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+}
+dependencies {
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
+}
+```
+
+Create `app/src/androidTest/java/com/example/tinyasrquickstart/TinyASRQuickStartTest.kt`:
+
+```kotlin
+package com.example.tinyasrquickstart
+
+import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TinyASRQuickStartTest {
+    @Test fun recognizesSample() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val text = TinyASRQuickStart.transcribeSample(context).lowercase()
+        assertTrue("Unexpected transcript: $text",
+            text.contains("quick") && text.contains("fox") && text.contains("dog"))
+    }
+}
+```
+
+Start a supported Android emulator/device and run:
+
+```sh
+./gradlew :app:connectedDebugAndroidTest
+```
+
+**Verified:** the exact snippets above were built in a fresh consumer app against v0.1.2 and passed on an ARM64 Android 15 emulator, including first-use asset copying and a second run reusing the copied model files with Wi-Fi and mobile data disabled.
+
+The test itself uses no microphone permission or internet access: it uses the downloaded model and packaged synthetic speech offline. Initial model/dependency downloads require network access. Your app owns first-run downloads (if you choose that distribution model), storage location, checksum/version validation, cache cleanup, background work, microphone permission and capture. For production, validate model downloads and install them atomically; the example only copies trusted bundled assets. Reuse a loaded Model for repeated recognition if appropriate, and close it when no longer needed.
+
+## Use the AAR directly (alternative)
+
+Instead of the Maven dependency, download `tinyasr-0.1.2.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases/tag/v0.1.2), put it in `app/libs/`, and add:
 
 ```kotlin
 dependencies {
@@ -52,29 +259,9 @@ dependencies {
 }
 ```
 
-Model files are deliberately not bundled. To prepare the English/Russian/Ukrainian pack, run `Scripts/download-models.sh en-ru-uk`. Copy the decompressed `.tzf` and `.onnx` files to your application's private files directory. The script pins the model revision. The Android library only reads files supplied by the app; no automatic download or telemetry.
+A direct file dependency has no transitive dependency metadata. A Kotlin Android project normally already includes Kotlin stdlib; if it does not, add `implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.10")`. The AAR still does **not** contain model files. Follow the same model preparation and recognition steps above.
 
-```kotlin
-import io.github.cayde6.tinyasr.Model
-import io.github.cayde6.tinyasr.Word
-import java.io.File
-
-val asr = File(context.filesDir, "en-ru-uk.tzf")
-val vad = File(context.filesDir, "silero_vad.onnx")
-val text = Model(asr, vad).use { model ->
-    model.makeFileRecognizer(language = "en").use { recognizer ->
-        val words = mutableListOf<Word>()
-        // pcmChunks: Iterable<FloatArray>, 16 kHz mono, finite values in [-1, 1].
-        for (pcm in pcmChunks) words += recognizer.push(pcm)
-        words += recognizer.finish()
-        Word.render(words)
-    }
-}
-```
-
-Use on a background dispatcher/thread, not the UI thread. Convert recorded audio to 16 kHz mono PCM float before passing it to the wrapper (e.g. Android MediaCodec and resampling, or your existing audio pipeline). To convert PCM16, use `sample / 32768f`. Push bounded chunks (e.g. 3,200 samples = 200 ms), not an entire long recording.
-
-### Live recognition
+## Live recognition
 
 ```kotlin
 import io.github.cayde6.tinyasr.RecognitionEvent
