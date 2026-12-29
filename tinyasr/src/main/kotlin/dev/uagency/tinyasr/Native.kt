@@ -1,0 +1,20 @@
+package dev.uagency.tinyasr
+
+/** Native ABI boundary. No handles escape the public wrapper. */
+internal object Native {
+    init { System.loadLibrary("tinyasr_jni") }
+    external fun version(): Int
+    external fun load(asrPath: ByteArray, vadPath: ByteArray, paraPath: ByteArray?, threads: Int): Long
+    external fun freeModel(handle: Long)
+    external fun languages(handle: Long): Array<ByteArray>
+    external fun chunkMs(handle: Long): Int
+    external fun createStream(model: Long, language: ByteArray, beam: Int, lowCpu: Boolean): Long
+    external fun streamPush(handle: Long, pcm: FloatArray): ByteArray
+    external fun streamFinish(handle: Long): ByteArray
+    external fun freeStream(handle: Long)
+    external fun createFile(model: Long, language: ByteArray, beam: Int): Long
+    external fun filePush(handle: Long, pcm: FloatArray)
+    external fun fileFinish(handle: Long)
+    external fun fileNext(handle: Long): ByteArray?
+    external fun freeFile(handle: Long)
+}

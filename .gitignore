@@ -1,0 +1,10 @@
+.gradle/
+.idea/
+.kotlin/
+local.properties
+**/build/
+.native/
+Models/
+*.iml
+# Built artifacts must be released separately.
+*.aar

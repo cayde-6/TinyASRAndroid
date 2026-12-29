@@ -1,0 +1,188 @@
+package dev.uagency.tinyasr
+
+import java.io.Closeable
+import java.io.File
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A timed output unit. Some languages use characters instead of words. */
+data class Word(val text: String, val start: Double, val end: Double, val join: Boolean = false) {
+    companion object {
+        @JvmStatic fun render(words: Iterable<Word>): String = buildString {
+            for (word in words) {
+                if (isNotEmpty() && !word.join) append(' ')
+                append(word.text)
+            }
+        }
+    }
+}
+
+/** A streaming event; Replace can supersede earlier committed words. */
+sealed interface RecognitionEvent {
+    data class Commit(val words: List<Word>) : RecognitionEvent
+    data class Replace(val words: List<Word>) : RecognitionEvent
+    data class Partial(val open: List<Word>, val tail: List<Word>) : RecognitionEvent
+    data class EndOfUtterance(val at: Double, val probability: Double) : RecognitionEvent
+    /** Preserve events from future compatible native engines. */
+    data class Unknown(val type: String, val json: String) : RecognitionEvent
+}
+
+private fun words(array: JSONArray): List<Word> = List(array.length()) {
+    val obj = array.getJSONObject(it)
+    Word(obj.getString("text"), obj.getDouble("start"), obj.getDouble("end"), obj.optBoolean("join"))
+}
+private fun decodeWords(bytes: ByteArray) = words(JSONArray(bytes.toString(Charsets.UTF_8)))
+private fun decodeEvents(bytes: ByteArray): List<RecognitionEvent> {
+    val array = JSONArray(bytes.toString(Charsets.UTF_8))
+    return List(array.length()) {
+        val obj = array.getJSONObject(it)
+        when (val type = obj.getString("type")) {
+            "commit" -> RecognitionEvent.Commit(words(obj.getJSONArray("words")))
+            "replace" -> RecognitionEvent.Replace(words(obj.getJSONArray("words")))
+            "partial" -> RecognitionEvent.Partial(words(obj.getJSONArray("open")), words(obj.getJSONArray("tail")))
+            "eou" -> RecognitionEvent.EndOfUtterance(obj.getDouble("at"), obj.getDouble("p"))
+            else -> RecognitionEvent.Unknown(type, obj.toString())
+        }
+    }
+}
+
+private fun cString(value: String): ByteArray {
+    require('\u0000' !in value) { "NUL is not allowed" }
+    return value.toByteArray(Charsets.UTF_8)
+}
+private fun validatePcm(pcm: FloatArray) {
+    require(pcm.all { it.isFinite() && it in -1f..1f }) { "Expected finite mono 16 kHz PCM in [-1, 1]" }
+}
+private fun validateBeam(beam: Int) { require(beam in 0..64) { "Beam width must be in 0..64" } }
+
+/**
+ * A native model loaded from decompressed local files. Explicitly close resources using use { }.
+ * Closing a model prevents new recognizers; previously created recognizers retain its native
+ * memory until they close. Each recognizer serializes calls; the model supports multiple recognizers.
+ */
+class Model @JvmOverloads constructor(
+    asrFile: File,
+    vadFile: File,
+    paragraphFile: File? = null,
+    threads: Int = 1
+) : Closeable {
+    private val lock = Any()
+    private var nativeHandle: Long
+    private var closed = false
+    private var children = 0
+    init {
+        require(threads in 1..64) { "Thread count must be in 1..64" }
+        nativeHandle = Native.load(cString(asrFile.absolutePath), cString(vadFile.absolutePath),
+            paragraphFile?.let { cString(it.absolutePath) }, threads)
+        check(nativeHandle != 0L)
+    }
+
+    companion object {
+        @JvmStatic val nativeVersion: Int get() = Native.version()
+    }
+
+    val languages: List<String> get() = synchronized(lock) {
+        check(!closed) { "Model is closed" }
+        Native.languages(nativeHandle).map { it.toString(Charsets.UTF_8) }
+    }
+    val chunkMs: Int get() = synchronized(lock) {
+        check(!closed) { "Model is closed" }
+        Native.chunkMs(nativeHandle)
+    }
+
+    @JvmOverloads
+    fun makeStreamingRecognizer(language: String, beamWidth: Int = 4, lowCpu: Boolean = false): StreamingRecognizer =
+        synchronized(lock) {
+            check(!closed) { "Model is closed" }
+            validateBeam(beamWidth)
+            val handle = Native.createStream(nativeHandle, cString(language), beamWidth, lowCpu)
+            check(handle != 0L)
+            children++
+            StreamingRecognizer(this, handle)
+        }
+
+    @JvmOverloads
+    fun makeFileRecognizer(language: String, beamWidth: Int = 4): FileRecognizer = synchronized(lock) {
+        check(!closed) { "Model is closed" }
+        validateBeam(beamWidth)
+        val handle = Native.createFile(nativeHandle, cString(language), beamWidth)
+        check(handle != 0L)
+        children++
+        FileRecognizer(this, handle)
+    }
+
+    internal fun releaseChild() = synchronized(lock) {
+        check(children > 0)
+        children--
+        freeIfUnused()
+    }
+    private fun freeIfUnused() {
+        if (closed && children == 0 && nativeHandle != 0L) {
+            Native.freeModel(nativeHandle)
+            nativeHandle = 0
+        }
+    }
+    override fun close() = synchronized(lock) {
+        closed = true
+        freeIfUnused()
+    }
+}
+
+/** For live audio. Pass finite 16 kHz mono float PCM, e.g. from AudioRecord. */
+class StreamingRecognizer internal constructor(private val model: Model, private var handle: Long) : Closeable {
+    private val lock = Any()
+    private var finished = false
+    private fun checkActive() {
+        check(handle != 0L) { "Recognizer is closed" }
+        check(!finished) { "Recognition already finished" }
+    }
+    fun push(pcm: FloatArray): List<RecognitionEvent> = synchronized(lock) {
+        checkActive()
+        validatePcm(pcm)
+        if (pcm.isEmpty()) emptyList() else decodeEvents(Native.streamPush(handle, pcm))
+    }
+    fun finish(): List<RecognitionEvent> = synchronized(lock) {
+        checkActive()
+        finished = true
+        decodeEvents(Native.streamFinish(handle))
+    }
+    override fun close() = synchronized(lock) {
+        if (handle != 0L) {
+            Native.freeStream(handle)
+            handle = 0
+            model.releaseChild()
+        }
+    }
+}
+
+/** For recorded audio. Pass chunks, drain words after each push and after finish. */
+class FileRecognizer internal constructor(private val model: Model, private var handle: Long) : Closeable {
+    private val lock = Any()
+    private var finished = false
+    private fun checkActive() {
+        check(handle != 0L) { "Recognizer is closed" }
+        check(!finished) { "Recognition already finished" }
+    }
+    fun push(pcm: FloatArray): List<Word> = synchronized(lock) {
+        checkActive()
+        validatePcm(pcm)
+        if (pcm.isNotEmpty()) Native.filePush(handle, pcm)
+        drain()
+    }
+    fun finish(): List<Word> = synchronized(lock) {
+        checkActive()
+        finished = true
+        Native.fileFinish(handle)
+        drain()
+    }
+    private fun drain(): List<Word> = buildList {
+        while (true) addAll(decodeWords(Native.fileNext(handle) ?: break))
+    }
+    override fun close() = synchronized(lock) {
+        if (handle != 0L) {
+            Native.freeFile(handle)
+            handle = 0
+            model.releaseChild()
+        }
+    }
+}

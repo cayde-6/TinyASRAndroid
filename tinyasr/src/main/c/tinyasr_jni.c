@@ -1,0 +1,187 @@
+#include <jni.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "tinyasr.h"
+
+#define JNI_FN(type, name) JNIEXPORT type JNICALL Java_dev_uagency_tinyasr_Native_##name
+#define IGNORE(x) ((void)(x))
+#define HANDLE(type, value) ((type *)(intptr_t)(value))
+#define LONG_PTR(ptr) ((jlong)(intptr_t)(ptr))
+
+static jbyteArray bytes(JNIEnv *env, const char *value) {
+    if (!value) return NULL;
+    size_t len = strlen(value);
+    if (len > INT32_MAX) {
+        jclass cls = (*env)->FindClass(env, "java/lang/IllegalStateException");
+        if (cls) (*env)->ThrowNew(env, cls, "Native response exceeds JVM array limits");
+        return NULL;
+    }
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)len);
+    if (result && len) (*env)->SetByteArrayRegion(env, result, 0, (jsize)len, (const jbyte *)value);
+    return result;
+}
+
+/* Native strings are real UTF-8, not the modified UTF-8 accepted by NewStringUTF.
+ * Keep display paths and error messages Unicode-safe, including supplementary characters. */
+static void fail(JNIEnv *env, const char *type, const char *message) {
+    if ((*env)->ExceptionCheck(env)) return;
+    jclass exceptionClass = (*env)->FindClass(env, type);
+    if (!exceptionClass) return;
+    jmethodID exceptionInit = (*env)->GetMethodID(env, exceptionClass, "<init>", "(Ljava/lang/String;)V");
+    if (!exceptionInit) return;
+    jclass stringClass = (*env)->FindClass(env, "java/lang/String");
+    if (!stringClass) return;
+    jmethodID stringInit = (*env)->GetMethodID(env, stringClass, "<init>", "([BLjava/lang/String;)V");
+    if (!stringInit) return;
+    jbyteArray content = bytes(env, message && *message ? message : "TinyASR native operation failed");
+    if (!content || (*env)->ExceptionCheck(env)) return;
+    jstring charset = (*env)->NewStringUTF(env, "UTF-8");
+    if (!charset) return;
+    jstring detail = (*env)->NewObject(env, stringClass, stringInit, content, charset);
+    if (!detail || (*env)->ExceptionCheck(env)) return;
+    jthrowable error = (*env)->NewObject(env, exceptionClass, exceptionInit, detail);
+    if (error) (*env)->Throw(env, error);
+}
+
+static char *c_string(JNIEnv *env, jbyteArray value) {
+    if (!value) return NULL;
+    jsize len = (*env)->GetArrayLength(env, value);
+    char *buffer = malloc((size_t)len + 1);
+    if (!buffer) {
+        fail(env, "java/lang/OutOfMemoryError", "Cannot allocate TinyASR string");
+        return NULL;
+    }
+    if (len) (*env)->GetByteArrayRegion(env, value, 0, len, (jbyte *)buffer);
+    if ((*env)->ExceptionCheck(env)) {
+        free(buffer);
+        return NULL;
+    }
+    if (memchr(buffer, 0, (size_t)len)) {
+        free(buffer);
+        fail(env, "java/lang/IllegalArgumentException", "Embedded NUL in TinyASR string");
+        return NULL;
+    }
+    buffer[len] = 0;
+    return buffer;
+}
+
+JNI_FN(jint, version)(JNIEnv *env, jobject self) {
+    IGNORE(env); IGNORE(self);
+    return (jint)tinyasr_version();
+}
+JNI_FN(jlong, load)(JNIEnv *env, jobject self, jbyteArray asr, jbyteArray vad, jbyteArray para, jint threads) {
+    IGNORE(self);
+    char *asr_path = NULL, *vad_path = NULL, *para_path = NULL;
+    tinyasr_models *model = NULL;
+    char error[1024] = {0};
+    asr_path = c_string(env, asr);
+    if (!asr_path) goto done;
+    vad_path = c_string(env, vad);
+    if (!vad_path) goto done;
+    if (para) {
+        para_path = c_string(env, para);
+        if (!para_path) goto done;
+    }
+    model = tinyasr_load_file(asr_path, vad_path, error, sizeof error);
+    if (!model) {
+        fail(env, "java/lang/IllegalArgumentException", error);
+        goto done;
+    }
+    if (para_path && !tinyasr_set_para_file(model, para_path, error, sizeof error)) {
+        tinyasr_free(model);
+        model = NULL;
+        fail(env, "java/lang/IllegalArgumentException", error);
+        goto done;
+    }
+    tinyasr_set_threads(model, (uint32_t)threads);
+done:
+    free(asr_path); free(vad_path); free(para_path);
+    return LONG_PTR(model);
+}
+JNI_FN(void, freeModel)(JNIEnv *env, jobject self, jlong model) {
+    IGNORE(env); IGNORE(self);
+    tinyasr_free(HANDLE(tinyasr_models, model));
+}
+JNI_FN(jobjectArray, languages)(JNIEnv *env, jobject self, jlong handle) {
+    IGNORE(self);
+    tinyasr_models *model = HANDLE(tinyasr_models, handle);
+    uint32_t count = tinyasr_lang_count(model);
+    jclass byteClass = (*env)->FindClass(env, "[B");
+    if (!byteClass) return NULL;
+    jobjectArray array = (*env)->NewObjectArray(env, (jsize)count, byteClass, NULL);
+    if (!array) return NULL;
+    for (uint32_t i = 0; i < count; i++) {
+        jbyteArray value = bytes(env, tinyasr_lang(model, i));
+        if (!value || (*env)->ExceptionCheck(env)) return NULL;
+        (*env)->SetObjectArrayElement(env, array, (jsize)i, value);
+        (*env)->DeleteLocalRef(env, value);
+        if ((*env)->ExceptionCheck(env)) return NULL;
+    }
+    return array;
+}
+JNI_FN(jint, chunkMs)(JNIEnv *env, jobject self, jlong model) {
+    IGNORE(env); IGNORE(self);
+    return (jint)tinyasr_chunk_ms(HANDLE(tinyasr_models, model));
+}
+JNI_FN(jlong, createStream)(JNIEnv *env, jobject self, jlong model, jbyteArray language, jint beam, jboolean lowCpu) {
+    IGNORE(self);
+    char *lang = c_string(env, language);
+    if (!lang) return 0;
+    char error[1024] = {0};
+    tinyasr_session *session = tinyasr_session_new(HANDLE(tinyasr_models, model), lang, NULL,
+                                                  (uint32_t)beam, lowCpu != JNI_FALSE, error, sizeof error);
+    free(lang);
+    if (!session) fail(env, "java/lang/IllegalArgumentException", error);
+    return LONG_PTR(session);
+}
+JNI_FN(jbyteArray, streamPush)(JNIEnv *env, jobject self, jlong handle, jfloatArray input) {
+    IGNORE(self);
+    jsize length = (*env)->GetArrayLength(env, input);
+    jfloat *pcm = (*env)->GetFloatArrayElements(env, input, NULL);
+    if (!pcm) return NULL;
+    const char *json = tinyasr_session_push(HANDLE(tinyasr_session, handle), pcm, (size_t)length);
+    (*env)->ReleaseFloatArrayElements(env, input, pcm, JNI_ABORT);
+    if (!json) fail(env, "java/lang/IllegalStateException", "Missing streaming response");
+    return bytes(env, json);
+}
+JNI_FN(jbyteArray, streamFinish)(JNIEnv *env, jobject self, jlong handle) {
+    IGNORE(self);
+    const char *json = tinyasr_session_finish(HANDLE(tinyasr_session, handle));
+    if (!json) fail(env, "java/lang/IllegalStateException", "Missing final response");
+    return bytes(env, json);
+}
+JNI_FN(void, freeStream)(JNIEnv *env, jobject self, jlong handle) {
+    IGNORE(env); IGNORE(self);
+    tinyasr_session_free(HANDLE(tinyasr_session, handle));
+}
+JNI_FN(jlong, createFile)(JNIEnv *env, jobject self, jlong model, jbyteArray language, jint beam) {
+    IGNORE(self);
+    char *lang = c_string(env, language);
+    if (!lang) return 0;
+    char error[1024] = {0};
+    tinyasr_file *file = tinyasr_file_new(HANDLE(tinyasr_models, model), lang, (uint32_t)beam, error, sizeof error);
+    free(lang);
+    if (!file) fail(env, "java/lang/IllegalArgumentException", error);
+    return LONG_PTR(file);
+}
+JNI_FN(void, filePush)(JNIEnv *env, jobject self, jlong handle, jfloatArray input) {
+    IGNORE(self);
+    jsize length = (*env)->GetArrayLength(env, input);
+    jfloat *pcm = (*env)->GetFloatArrayElements(env, input, NULL);
+    if (!pcm) return;
+    tinyasr_file_push(HANDLE(tinyasr_file, handle), pcm, (size_t)length);
+    (*env)->ReleaseFloatArrayElements(env, input, pcm, JNI_ABORT);
+}
+JNI_FN(void, fileFinish)(JNIEnv *env, jobject self, jlong handle) {
+    IGNORE(env); IGNORE(self);
+    tinyasr_file_finish(HANDLE(tinyasr_file, handle));
+}
+JNI_FN(jbyteArray, fileNext)(JNIEnv *env, jobject self, jlong handle) {
+    IGNORE(self);
+    return bytes(env, tinyasr_file_next(HANDLE(tinyasr_file, handle)));
+}
+JNI_FN(void, freeFile)(JNIEnv *env, jobject self, jlong handle) {
+    IGNORE(env); IGNORE(self);
+    tinyasr_file_free(HANDLE(tinyasr_file, handle));
+}
