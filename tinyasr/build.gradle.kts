@@ -2,11 +2,11 @@ plugins {
     id("com.android.library")
     id("maven-publish")
 }
-group = "dev.uagency"
-version = "0.1.1"
+group = "io.github.cayde-6"
+version = "0.1.2"
 
 android {
-    namespace = "dev.uagency.tinyasr"
+    namespace = "io.github.cayde6.tinyasr"
     compileSdk { version = release(37) }
     ndkVersion = "28.2.13676358"
     defaultConfig {
@@ -49,6 +49,18 @@ afterEvaluate {
                     name.set("TinyASRAndroid")
                     description.set("Offline TinyASR speech recognition for Android.")
                     url.set("https://github.com/cayde-6/TinyASRAndroid")
+                    developers {
+                        developer {
+                            id.set("cayde-6")
+                            name.set("Maxim Egorov")
+                            url.set("https://github.com/cayde-6")
+                        }
+                    }
+                    scm {
+                        url.set("https://github.com/cayde-6/TinyASRAndroid")
+                        connection.set("scm:git:https://github.com/cayde-6/TinyASRAndroid.git")
+                        developerConnection.set("scm:git:ssh://git@github.com/cayde-6/TinyASRAndroid.git")
+                    }
                     licenses {
                         license {
                             name.set("Apache License 2.0")

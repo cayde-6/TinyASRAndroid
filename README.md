@@ -23,7 +23,7 @@ dependencyResolutionManagement {
         mavenCentral()
         maven {
             url = uri("https://raw.githubusercontent.com/cayde-6/TinyASRAndroid/maven")
-            content { includeGroup("dev.uagency") }
+            content { includeGroup("io.github.cayde-6") }
         }
     }
 }
@@ -33,25 +33,30 @@ In the app module:
 
 ```kotlin
 dependencies {
-    implementation("dev.uagency:tinyasr:0.1.1")
+    implementation("io.github.cayde-6:tinyasr:0.1.2")
 }
 ```
 
+Version 0.1.2 uses Maxim Egorov's personal GitHub Maven coordinates and a matching
+Kotlin/Java namespace, `io.github.cayde6.tinyasr` (Java identifiers cannot contain a hyphen).
+If upgrading from 0.1.1, update the dependency and imports; the existing 0.1.1 release
+remains available. Do not include both library versions in a single application.
+
 ## Use the AAR directly
 
-Download `tinyasr-0.1.1.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases), put it in the app module's `libs/`, and add:
+Download `tinyasr-0.1.2.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases), put it in the app module's `libs/`, and add:
 
 ```kotlin
 dependencies {
-    implementation(files("libs/tinyasr-0.1.1.aar"))
+    implementation(files("libs/tinyasr-0.1.2.aar"))
 }
 ```
 
 Model files are deliberately not bundled. To prepare the English/Russian/Ukrainian pack, run `Scripts/download-models.sh en-ru-uk`. Copy the decompressed `.tzf` and `.onnx` files to your application's private files directory. The script pins the model revision. The Android library only reads files supplied by the app; no automatic download or telemetry.
 
 ```kotlin
-import dev.uagency.tinyasr.Model
-import dev.uagency.tinyasr.Word
+import io.github.cayde6.tinyasr.Model
+import io.github.cayde6.tinyasr.Word
 import java.io.File
 
 val asr = File(context.filesDir, "en-ru-uk.tzf")
@@ -72,7 +77,7 @@ Use on a background dispatcher/thread, not the UI thread. Convert recorded audio
 ### Live recognition
 
 ```kotlin
-import dev.uagency.tinyasr.RecognitionEvent
+import io.github.cayde6.tinyasr.RecognitionEvent
 
 model.makeStreamingRecognizer(language = "en").use { stream ->
     fun handle(events: List<RecognitionEvent>) {
@@ -104,7 +109,7 @@ export ANDROID_HOME=/path/to/Android/Sdk
 ./gradlew :tinyasr:assembleRelease
 ```
 
-Gradle invokes `Scripts/build-native.sh`, which fetches the pinned upstream source, compiles both Rust Android targets, links JNI with NDK Clang and writes native libraries to `.native/jniLibs`. This directory is ignored by Git. The AAR is at `tinyasr/build/outputs/aar/tinyasr-release.aar`. Run `./gradlew :tinyasr:publishReleasePublicationToStagingRepository` to generate the Maven-format repository in `tinyasr/build/maven-repository`, or `./gradlew :tinyasr:publishReleasePublicationToMavenLocal` for the optional local Maven artifact `dev.uagency:tinyasr:0.1.1`.
+Gradle invokes `Scripts/build-native.sh`, which fetches the pinned upstream source, compiles both Rust Android targets, links JNI with NDK Clang and writes native libraries to `.native/jniLibs`. This directory is ignored by Git. The AAR is at `tinyasr/build/outputs/aar/tinyasr-release.aar`. Run `./gradlew :tinyasr:publishReleasePublicationToStagingRepository` to generate the Maven-format repository in `tinyasr/build/maven-repository`, or `./gradlew :tinyasr:publishReleasePublicationToMavenLocal` for the optional local Maven artifact `io.github.cayde-6:tinyasr:0.1.2`.
 
 ## Instrumentation tests
 

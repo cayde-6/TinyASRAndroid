@@ -4,7 +4,7 @@
 #include <string.h>
 #include "tinyasr.h"
 
-#define JNI_FN(type, name) JNIEXPORT type JNICALL Java_dev_uagency_tinyasr_Native_##name
+#define JNI_FN(type, name) JNIEXPORT type JNICALL Java_io_github_cayde6_tinyasr_Native_##name
 #define IGNORE(x) ((void)(x))
 #define HANDLE(type, value) ((type *)(intptr_t)(value))
 #define LONG_PTR(ptr) ((jlong)(intptr_t)(ptr))

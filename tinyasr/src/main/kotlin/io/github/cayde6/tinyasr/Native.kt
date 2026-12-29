@@ -1,4 +1,4 @@
-package dev.uagency.tinyasr
+package io.github.cayde6.tinyasr
 
 /** Native ABI boundary. No handles escape the public wrapper. */
 internal object Native {

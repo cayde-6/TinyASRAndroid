@@ -1,4 +1,4 @@
-package dev.uagency.tinyasr
+package io.github.cayde6.tinyasr
 
 import java.io.Closeable
 import java.io.File

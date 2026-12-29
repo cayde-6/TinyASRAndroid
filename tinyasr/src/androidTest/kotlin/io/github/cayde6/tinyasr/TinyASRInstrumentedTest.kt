@@ -1,4 +1,4 @@
-package dev.uagency.tinyasr
+package io.github.cayde6.tinyasr
 
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
