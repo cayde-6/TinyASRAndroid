@@ -1,0 +1,96 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "dev.uagency",
+    "module": "tinyasr",
+    "version": "0.1.1",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.8.1"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.10"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "tinyasr-0.1.1.aar",
+          "url": "tinyasr-0.1.1.aar",
+          "size": 1887997,
+          "sha512": "36d096c970627453f8c90e26a1c85681b1ffd1a8ac99c604ab6078c4e394c96633423a48a1c508607ee434193c5c3106118784bf9cb3277450f878f98f090163",
+          "sha256": "9ad02eef370fe568ed1d5864158c2acb4591469159202cfb0d72c80e7a4f3d4f",
+          "sha1": "c6a110609965790da71fa2e4f43760d47aa47073",
+          "md5": "c302dcd5b8d1961dc250832bb44789a7"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.2.10"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "tinyasr-0.1.1.aar",
+          "url": "tinyasr-0.1.1.aar",
+          "size": 1887997,
+          "sha512": "36d096c970627453f8c90e26a1c85681b1ffd1a8ac99c604ab6078c4e394c96633423a48a1c508607ee434193c5c3106118784bf9cb3277450f878f98f090163",
+          "sha256": "9ad02eef370fe568ed1d5864158c2acb4591469159202cfb0d72c80e7a4f3d4f",
+          "sha1": "c6a110609965790da71fa2e4f43760d47aa47073",
+          "md5": "c302dcd5b8d1961dc250832bb44789a7"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseSourcePublication",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.usage": "java-runtime"
+      },
+      "files": [
+        {
+          "name": "tinyasr-0.1.1-sources.jar",
+          "url": "tinyasr-0.1.1-sources.jar",
+          "size": 3250,
+          "sha512": "fa9f05ed3af55ad3aa46bf68bdd3de18f515702bac031ebd6be3a3b7d7dfa269fc29a64ac0676c4215d929c0c4bd4473e3da3ff6f9a6e03621881e58017a1584",
+          "sha256": "a1640842e12c1cc9a78846b84498bd7f702cb8ca89460891e577c3b06c338b52",
+          "sha1": "e477026fe23ed18c1e180049f8f496946053a476",
+          "md5": "61472595ff2cfdb71c284caedc16830f"
+        }
+      ]
+    }
+  ]
+}
