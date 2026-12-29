@@ -11,7 +11,9 @@ An independent Kotlin/JNI wrapper for Telegram's [TinyASR](https://github.com/dk
 
 ## Quick Start
 
-This example installs the released package, prepares the English/Russian/Ukrainian model, and recognizes a short **real 16 kHz mono PCM WAV** completely offline. It assumes an Android application module named `app`, Android API 23+ and a Kotlin 2.2+ compatible toolchain. The model files are separate downloads; the library never downloads them automatically.
+**TinyASRAndroid runs natively inside your Android application.** The Maven/AAR artifact contains compiled JNI libraries for Android, and Kotlin calls them directly. You do not need Python, Bash, a command-line tool or a Rust compiler on the phone, and consuming the published dependency does not compile Rust during your app build. The desktop helper scripts below are optional tools for preparing model files and reproducing tests.
+
+To integrate it in an existing app, follow these three steps.
 
 ### 1. Install the dependency
 
@@ -43,7 +45,94 @@ dependencies {
 
 Kotlin/Java imports use `io.github.cayde6.tinyasr` (Java identifiers cannot contain a hyphen). If upgrading from 0.1.1, update the dependency and imports; do not include both library versions in the same application.
 
-### 2. Download models and prepare the sample audio
+### 2. Provide the model files
+
+Choose an upstream [language pack](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) and the compatible VAD model. For English, Russian and Ukrainian, v0.1.2 uses these two files:
+
+- [en-ru-uk.tzf.gz](https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/en-ru-uk.tzf.gz) — decompress to `en-ru-uk.tzf`.
+- [silero_vad.onnx.gz](https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/silero_vad.onnx.gz) — decompress to `silero_vad.onnx`.
+
+The decompressed files together are about 38.6 MiB. The model is **not embedded** in the Maven/AAR artifact and TinyASRAndroid does not download it automatically. Your app can:
+
+- bundle the decompressed model files in `app/src/main/assets/tinyasr/` and copy them once to a versioned directory in `context.filesDir`; or
+- download, verify, decompress (e.g. with Java’s `GZIPInputStream`) and cache the files itself on first use.
+
+The native model loader takes regular local file paths, not an Android asset name or a URL. For a verified first-use asset-copy implementation, see the optional [developer verification tutorial](#developer-verification-tutorial). Users should not have to run any scripts on their devices.
+
+### 3. Run recognition in Kotlin
+
+Once the app has provided the two local model files and converted the audio to PCM, use the native API on a background thread or worker dispatcher.
+
+```kotlin
+import android.content.Context
+import io.github.cayde6.tinyasr.Model
+import io.github.cayde6.tinyasr.Word
+import java.io.File
+
+fun transcribePcm(context: Context, pcmChunks: Iterable<FloatArray>): String {
+    // Your app has already copied/downloaded the two decompressed files here.
+    val directory = File(context.filesDir, "tinyasr/0.1.2")
+    val asr = File(directory, "en-ru-uk.tzf")
+    val vad = File(directory, "silero_vad.onnx")
+
+    return Model(asr, vad).use { model ->
+        model.makeFileRecognizer(language = "en").use { recognizer ->
+            val words = mutableListOf<Word>()
+            for (pcm in pcmChunks) words += recognizer.push(pcm)
+            words += recognizer.finish()
+            Word.render(words)
+        }
+    }
+}
+```
+
+**Audio input:** each `FloatArray` must contain mono 16 kHz PCM samples, finite and normalized to `[-1, 1]`. Feed bounded chunks (e.g. 3,200 samples = 200 ms) rather than a whole long recording. Android apps can use AudioRecord for microphone capture and their own MediaExtractor/MediaCodec + conversion/resampling pipeline for recorded media. PCM16 samples can be converted with `sample / 32768f`.
+
+The library does not decode arbitrary MP3/AAC/video or resample input itself. For a complete tested WAV example, including preparing the model files and copying them from Android assets, see [Copy assets and transcribe a WAV](#copy-assets-and-transcribe-a-wav).
+
+## Live recognition
+
+The streaming API also runs natively and accepts the same 16 kHz mono Float32 PCM. Your app captures audio with Android's AudioRecord (with its own `RECORD_AUDIO` permission), converts PCM16 if needed, and feeds the chunks to a recognizer on a worker thread:
+
+```kotlin
+import io.github.cayde6.tinyasr.Model
+import io.github.cayde6.tinyasr.RecognitionEvent
+
+fun recognizeLive(
+    model: Model,
+    microphoneChunks: Iterable<FloatArray>,
+    onEvents: (List<RecognitionEvent>) -> Unit
+) {
+    model.makeStreamingRecognizer(language = "en").use { stream ->
+        for (pcm in microphoneChunks) onEvents(stream.push(pcm))
+        onEvents(stream.finish())
+    }
+}
+```
+
+The event callback receives `Commit` (append final words), `Replace` (replace previously committed words), `Partial` (show provisional open/tail words) and `EndOfUtterance` (pause/end-of-turn estimate), plus `Unknown` for forward-compatible events. Handle UI updates on the main thread.
+
+Your app owns microphone permission, capture, audio conversion, cancellation and model download/storage lifecycle. All inference calls are synchronous; the app decides how to schedule them. Reuse a loaded Model where appropriate. `close()` is idempotent; `finish()` can be called only once. Closing a model prevents creating new recognizers but does not invalidate existing recognizers. Close all recognizers to release native model memory. Calls on one recognizer are serialized; do not mutate the PCM array while a call is running. Different recognizers may share a model. Optional model constructor parameters: paragraph file and native worker count (default 1). See `model.languages` and `model.chunkMs`.
+
+## Use the AAR directly (alternative)
+
+Instead of the Maven dependency, download `tinyasr-0.1.2.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases/tag/v0.1.2), put it in `app/libs/`, and add:
+
+```kotlin
+dependencies {
+    implementation(files("libs/tinyasr-0.1.2.aar"))
+}
+```
+
+A direct file dependency has no transitive dependency metadata. A Kotlin Android project normally already includes Kotlin stdlib; if it does not, add `implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.10")`. The AAR still does **not** contain model files. Follow the same model preparation and recognition steps in [Quick Start](#quick-start).
+
+## Developer verification tutorial
+
+**Optional: preparation runs on your development computer, not on the Android device.** This section provides a complete reproducible integration/smoke test using a small synthetic WAV and the public v0.1.2 dependency. Skip it if your app already has a model distribution and audio-input pipeline.
+
+First create an Android app using the Gradle dependency in [Quick Start](#quick-start). The following examples assume its module is named `app`, Android API 23+ and a Kotlin 2.2+ compatible toolchain.
+
+### Prepare models and a sample WAV on the developer machine
 
 From **your Android application project's root**, run these commands in Bash (Git, curl, gzip and Python 3 are needed):
 
@@ -82,7 +171,7 @@ app/src/main/assets/tinyasr/
 
 The sample says “The quick brown fox jumps over the lazy dog.” Model and VAD together are about 38.6 MiB decompressed; the sample assets are bundled into your app only for this tutorial. Production apps can choose their own download/extraction/cache strategy instead.
 
-### 3. Run one local transcription
+### Copy assets and transcribe a WAV
 
 Create `app/src/main/java/com/example/tinyasrquickstart/TinyASRQuickStart.kt`. The example copies the assets into app-private storage on first use because the native model loader expects normal file paths. It then reads a standard uncompressed WAV with signed little-endian PCM16, mono, 16 kHz and feeds bounded Float32 chunks to the file recognizer.
 
@@ -204,7 +293,7 @@ This sample reader intentionally accepts **RIFF/WAVE PCM format 1, 16 kHz mono s
 ffmpeg -i recording.mp3 -ar 16000 -ac 1 -c:a pcm_s16le recording.wav
 ```
 
-### 4. Verify with a model-backed instrumentation test
+### Verify with a model-backed instrumentation test
 
 In `app/build.gradle.kts`, add the test runner and dependencies if your app does not have them:
 
@@ -245,48 +334,13 @@ Start a supported Android emulator/device and run:
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-**Verified:** the exact snippets above were built in a fresh consumer app against v0.1.2 and passed on an ARM64 Android 15 emulator, including first-use asset copying and a second run reusing the copied model files with Wi-Fi and mobile data disabled.
+**Verified:** the complete tutorial code and instrumentation test above were built in a fresh consumer app against v0.1.2 and passed on an ARM64 Android 15 emulator, including first-use asset copying and a second run reusing the copied model files with Wi-Fi and mobile data disabled.
 
 The test itself uses no microphone permission or internet access: it uses the downloaded model and packaged synthetic speech offline. Initial model/dependency downloads require network access. Your app owns first-run downloads (if you choose that distribution model), storage location, checksum/version validation, cache cleanup, background work, microphone permission and capture. For production, validate model downloads and install them atomically; the example only copies trusted bundled assets. Reuse a loaded Model for repeated recognition if appropriate, and close it when no longer needed.
 
-## Use the AAR directly (alternative)
-
-Instead of the Maven dependency, download `tinyasr-0.1.2.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases/tag/v0.1.2), put it in `app/libs/`, and add:
-
-```kotlin
-dependencies {
-    implementation(files("libs/tinyasr-0.1.2.aar"))
-}
-```
-
-A direct file dependency has no transitive dependency metadata. A Kotlin Android project normally already includes Kotlin stdlib; if it does not, add `implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.10")`. The AAR still does **not** contain model files. Follow the same model preparation and recognition steps above.
-
-## Live recognition
-
-```kotlin
-import io.github.cayde6.tinyasr.RecognitionEvent
-
-model.makeStreamingRecognizer(language = "en").use { stream ->
-    fun handle(events: List<RecognitionEvent>) {
-        events.forEach { event ->
-            when (event) {
-                is RecognitionEvent.Commit -> appendCommitted(event.words)
-                is RecognitionEvent.Replace -> replaceCommitted(event.words)
-                is RecognitionEvent.Partial -> showPartial(event.open + event.tail)
-                is RecognitionEvent.EndOfUtterance -> onPause(event.at, event.probability)
-                is RecognitionEvent.Unknown -> Unit
-            }
-        }
-    }
-    // Feed AudioRecord's 16 kHz mono samples, converted to FloatArray.
-    for (pcm in microphoneChunks) handle(stream.push(pcm))
-    handle(stream.finish())
-}
-```
-
-The app owns microphone permission, capture, conversion, cancellation and UI updates. `close()` is idempotent; `finish()` can be called only once. Closing a model prevents creating new recognizers but does not invalidate existing recognizers. Close all recognizers to release native model memory. Calls on one recognizer are serialized; do not mutate the PCM array while a call is running. Different recognizers may share a model. All inference is synchronous. Optional model constructor parameters: paragraph file and native worker count (default 1). See `model.languages` and `model.chunkMs`.
-
 ## Build from source
+
+Not required for an Android app using the published Maven dependency or AAR. These are maintainer/development-machine instructions for rebuilding the native package.
 
 Requirements: JDK 21, Android SDK 37, NDK 28.2.13676358, Rust 1.101.0, Git, Bash and network access for initial configuration. The Gradle wrapper pins Gradle 9.8.1. Use the latest SDK manager naming if your installation requires `platforms;android-37.0` instead of `platforms;android-37`.
 
