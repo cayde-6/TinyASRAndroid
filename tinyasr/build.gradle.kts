@@ -3,7 +3,7 @@ plugins {
     id("maven-publish")
 }
 group = "dev.uagency"
-version = "0.1.0"
+version = "0.1.1"
 
 android {
     namespace = "dev.uagency.tinyasr"
@@ -35,6 +35,12 @@ dependencies {
 
 afterEvaluate {
     publishing {
+        repositories {
+            maven {
+                name = "staging"
+                url = uri(layout.buildDirectory.dir("maven-repository"))
+            }
+        }
         publications {
             create<MavenPublication>("release") {
                 from(components["release"])

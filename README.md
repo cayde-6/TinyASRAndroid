@@ -9,13 +9,41 @@ An independent Kotlin/JNI wrapper for Telegram's [TinyASR](https://github.com/dk
 - Java/Kotlin resource ownership via `Closeable`; independent recognizers retain their model until they are closed.
 - No external inference dependencies; JNI links the upstream Rust runtime statically. A Kotlin 2.2+ compatible toolchain and Kotlin standard library are required.
 
-## Use the AAR
+## Gradle dependency
 
-Download `tinyasr-0.1.0.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases), put it in the app module's `libs/`, and add:
+The public Maven-format repository is hosted on this repository's `maven` branch.
+No account, token or JitPack build is needed. This is a project-hosted Maven repository, not Maven Central.
+
+In `settings.gradle.kts`:
+
+```kotlin
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+        maven {
+            url = uri("https://raw.githubusercontent.com/cayde-6/TinyASRAndroid/maven")
+            content { includeGroup("dev.uagency") }
+        }
+    }
+}
+```
+
+In the app module:
 
 ```kotlin
 dependencies {
-    implementation(files("libs/tinyasr-0.1.0.aar"))
+    implementation("dev.uagency:tinyasr:0.1.1")
+}
+```
+
+## Use the AAR directly
+
+Download `tinyasr-0.1.1.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases), put it in the app module's `libs/`, and add:
+
+```kotlin
+dependencies {
+    implementation(files("libs/tinyasr-0.1.1.aar"))
 }
 ```
 
@@ -76,7 +104,7 @@ export ANDROID_HOME=/path/to/Android/Sdk
 ./gradlew :tinyasr:assembleRelease
 ```
 
-Gradle invokes `Scripts/build-native.sh`, which fetches the pinned upstream source, compiles both Rust Android targets, links JNI with NDK Clang and writes native libraries to `.native/jniLibs`. This directory is ignored by Git. The AAR is at `tinyasr/build/outputs/aar/tinyasr-release.aar`. Run `./gradlew :tinyasr:publishReleasePublicationToMavenLocal` for the optional local Maven artifact `dev.uagency:tinyasr:0.1.0`.
+Gradle invokes `Scripts/build-native.sh`, which fetches the pinned upstream source, compiles both Rust Android targets, links JNI with NDK Clang and writes native libraries to `.native/jniLibs`. This directory is ignored by Git. The AAR is at `tinyasr/build/outputs/aar/tinyasr-release.aar`. Run `./gradlew :tinyasr:publishReleasePublicationToStagingRepository` to generate the Maven-format repository in `tinyasr/build/maven-repository`, or `./gradlew :tinyasr:publishReleasePublicationToMavenLocal` for the optional local Maven artifact `dev.uagency:tinyasr:0.1.1`.
 
 ## Instrumentation tests
 
