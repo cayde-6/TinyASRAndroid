@@ -89,6 +89,37 @@ static int read_context(JNIEnv *env, jbyteArray title, jbyteArray description,
     return !(*env)->ExceptionCheck(env);
 }
 
+enum { max_context_phrases = 64 };
+typedef struct {
+    char *values[max_context_phrases];
+    const char *pointers[max_context_phrases];
+    size_t count;
+} context_phrases;
+
+static void free_phrases(context_phrases *p) {
+    for (size_t i = 0; i < p->count; i++) free(p->values[i]);
+}
+
+static int read_phrases(JNIEnv *env, jobjectArray phrases, context_phrases *p) {
+    if (!phrases || (*env)->GetArrayLength(env, phrases) > max_context_phrases) {
+        fail(env, "java/lang/IllegalArgumentException", "Expected at most 64 context phrases");
+        return 0;
+    }
+    p->count = (size_t)(*env)->GetArrayLength(env, phrases);
+    for (size_t i = 0; i < p->count; i++) {
+        jbyteArray value = (jbyteArray)(*env)->GetObjectArrayElement(env, phrases, (jsize)i);
+        if (!value) {
+            fail(env, "java/lang/IllegalArgumentException", "Context phrase must not be null");
+            return 0;
+        }
+        p->values[i] = c_string(env, value);
+        (*env)->DeleteLocalRef(env, value);
+        if (!p->values[i]) return 0;
+        p->pointers[i] = p->values[i];
+    }
+    return 1;
+}
+
 JNI_FN(jint, version)(JNIEnv *env, jobject self) {
     IGNORE(env); IGNORE(self);
     return (jint)tinyasr_version();
@@ -167,6 +198,16 @@ JNI_FN(void, streamSetContext)(JNIEnv *env, jobject self, jlong handle,
     }
     free_context(&c);
 }
+JNI_FN(void, streamSetContextPhrases)(JNIEnv *env, jobject self, jlong handle,
+                                     jobjectArray phrases, jfloat score) {
+    IGNORE(self);
+    context_phrases p = {0};
+    if (read_phrases(env, phrases, &p) &&
+        !tinyasr_session_set_context_phrases(HANDLE(tinyasr_session, handle), p.pointers, p.count, score)) {
+        fail(env, "java/lang/IllegalArgumentException", "Invalid context phrases");
+    }
+    free_phrases(&p);
+}
 JNI_FN(jbyteArray, streamPush)(JNIEnv *env, jobject self, jlong handle, jfloatArray input) {
     IGNORE(self);
     jsize length = (*env)->GetArrayLength(env, input);
@@ -205,6 +246,16 @@ JNI_FN(void, fileSetContext)(JNIEnv *env, jobject self, jlong handle,
         tinyasr_file_set_context(HANDLE(tinyasr_file, handle), c.title, c.description, c.caption, score);
     }
     free_context(&c);
+}
+JNI_FN(void, fileSetContextPhrases)(JNIEnv *env, jobject self, jlong handle,
+                                     jobjectArray phrases, jfloat score) {
+    IGNORE(self);
+    context_phrases p = {0};
+    if (read_phrases(env, phrases, &p) &&
+        !tinyasr_file_set_context_phrases(HANDLE(tinyasr_file, handle), p.pointers, p.count, score)) {
+        fail(env, "java/lang/IllegalArgumentException", "Invalid context phrases");
+    }
+    free_phrases(&p);
 }
 JNI_FN(void, filePush)(JNIEnv *env, jobject self, jlong handle, jfloatArray input) {
     IGNORE(self);

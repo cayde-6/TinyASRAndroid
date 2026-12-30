@@ -32,6 +32,12 @@ if ! git -C "$UP" cat-file -e "$REV^{commit}" 2>/dev/null; then
   git -C "$UP" fetch --depth 1 origin "$REV"
 fi
 git -C "$UP" checkout --detach "$REV"
+PATCH="$ROOT/ThirdParty/TinyASR/explicit-context-phrases.patch"
+if git -C "$UP" apply --check "$PATCH"; then
+  git -C "$UP" apply "$PATCH"
+else
+  git -C "$UP" apply --reverse --check "$PATCH"
+fi
 STAGE=$(mktemp -d "$OUT/.jni.XXXXXX")
 trap 'rm -rf "$STAGE"' EXIT
 for abi in arm64-v8a x86_64; do

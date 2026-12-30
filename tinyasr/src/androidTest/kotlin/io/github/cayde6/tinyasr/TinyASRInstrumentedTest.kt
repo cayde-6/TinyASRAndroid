@@ -109,6 +109,60 @@ class TinyASRInstrumentedTest {
         assertEquals("Xcode | TestFlight", RecognitionContext.hotwords(listOf("Xcode", "TestFlight")).title)
     }
 
+    @Test fun explicitPhrasesAffectFileAndStreamingDecoding() {
+        assumeTrue(context.assets.list("")?.contains("context.pcm") == true)
+        val audio = pcm("context.pcm")
+        val hints = listOf("unit tests", "Xcode", "benchmark", "build", "TestFlight")
+        loadModel().use { model ->
+            fun file(mode: Int): String = model.makeFileRecognizer("ru").use { file ->
+                if (mode != 0) file.setContextPhrases(hints)
+                if (mode == 2) file.setContextPhrases(emptyList())
+                if (mode == 3) file.setContextPhrases(hints, 1.3f)
+                Word.render(file.push(audio) + file.finish())
+            }
+            fun stream(mode: Int): String = model.makeStreamingRecognizer("ru").use { stream ->
+                if (mode != 0) stream.setContextPhrases(hints)
+                if (mode == 2) stream.setContextPhrases(emptyList())
+                if (mode == 3) stream.setContextPhrases(hints, 1.3f)
+                val words = mutableListOf<Word>()
+                fun collect(events: List<RecognitionEvent>) {
+                    for (event in events) when (event) {
+                        is RecognitionEvent.Commit -> words += event.words
+                        is RecognitionEvent.Replace -> { words.clear(); words += event.words }
+                        else -> Unit
+                    }
+                }
+                for (i in audio.indices step 3200)
+                    collect(stream.push(audio.copyOfRange(i, minOf(i + 3200, audio.size))))
+                collect(stream.finish())
+                Word.render(words)
+            }
+            for (recognize in listOf(::file, ::stream)) {
+                val baseline = recognize(0)
+                val biased = recognize(1)
+                assertTrue(biased.isNotBlank())
+                assertNotEquals("Explicit phrases should affect the pinned fixture", baseline, biased)
+                assertEquals(baseline, recognize(2))
+                assertEquals(biased, recognize(3))
+            }
+            model.makeFileRecognizer("ru").use { file ->
+                assertThrows(IllegalArgumentException::class.java) { file.setContextPhrases(List(65) { "a" }) }
+                assertThrows(IllegalArgumentException::class.java) { file.setContextPhrases(listOf(" \t")) }
+                assertThrows(IllegalArgumentException::class.java) { file.setContextPhrases(listOf("a\u0000b")) }
+                assertThrows(IllegalArgumentException::class.java) { file.setContextPhrases(hints, Float.NaN) }
+                file.setContextPhrases(List(64) { "Xcode" })
+                file.finish()
+                assertThrows(IllegalStateException::class.java) { file.setContextPhrases(hints) }
+            }
+            model.makeStreamingRecognizer("ru").use { stream ->
+                for (score in listOf(0f, -1f, Float.POSITIVE_INFINITY))
+                    assertThrows(IllegalArgumentException::class.java) { stream.setContextPhrases(hints, score) }
+                stream.close()
+                assertThrows(IllegalStateException::class.java) { stream.setContextPhrases(hints) }
+            }
+        }
+    }
+
     @Test fun contextFileRecognitionAndClear() {
         assumeTrue("Generate the optional context fixture with Scripts/make-context-fixture.sh",
             context.assets.list("")?.contains("context.pcm") == true)

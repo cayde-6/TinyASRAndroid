@@ -3,7 +3,7 @@ plugins {
     id("maven-publish")
 }
 group = "io.github.cayde-6"
-version = "0.2.0"
+version = "0.3.0"
 
 android {
     namespace = "io.github.cayde6.tinyasr"
@@ -23,7 +23,7 @@ android {
 val nativeBuild = tasks.register<Exec>("buildTinyASRNative") {
     workingDir(rootProject.projectDir)
     commandLine("bash", "Scripts/build-native.sh")
-    inputs.files(rootProject.file("Scripts/build-native.sh"), file("src/main/c/tinyasr_jni.c"))
+    inputs.files(rootProject.file("Scripts/build-native.sh"), rootProject.file("ThirdParty/TinyASR/explicit-context-phrases.patch"), file("src/main/c/tinyasr_jni.c"))
     outputs.dir(rootProject.file(".native/jniLibs"))
 }
 tasks.named("preBuild") { dependsOn(nativeBuild) }

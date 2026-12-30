@@ -95,6 +95,15 @@ private fun applyFileContext(handle: Long, context: RecognitionContext?) {
     Native.fileSetContext(handle, context?.title?.let(::cString), context?.description?.let(::cString),
         context?.caption?.let(::cString), context?.score ?: 0f)
 }
+private fun encodeContextPhrases(phrases: List<String>, score: Float?): Array<ByteArray> {
+    require(score == null || (score.isFinite() && score > 0f)) { "Context score must be finite and positive" }
+    val snapshot = phrases.toList()
+    require(snapshot.size <= 64) { "At most 64 context phrases may be supplied" }
+    return snapshot.map { phrase ->
+        require(!phrase.isNullOrBlank()) { "Context phrase must not be blank or null" }
+        cString(phrase)
+    }.toTypedArray()
+}
 private fun validatePcm(pcm: FloatArray) {
     require(pcm.all { it.isFinite() && it in -1f..1f }) { "Expected finite mono 16 kHz PCM in [-1, 1]" }
 }
@@ -214,6 +223,17 @@ class StreamingRecognizer internal constructor(private val model: Model, private
         checkActive()
         applyStreamContext(handle, context)
     }
+    /**
+     * Bias the selected language decoder with up to 64 explicit words or phrases.
+     * Call before pushing audio. An empty list clears either form of context.
+     * Null score uses the native default (1.3). The native engine can skip phrases
+     * it cannot encode; recognition is not guaranteed.
+     */
+    @JvmOverloads
+    fun setContextPhrases(phrases: List<String>, score: Float? = null) = synchronized(lock) {
+        checkActive()
+        Native.streamSetContextPhrases(handle, encodeContextPhrases(phrases, score), score ?: 0f)
+    }
     fun push(pcm: FloatArray): List<RecognitionEvent> = synchronized(lock) {
         checkActive()
         validatePcm(pcm)
@@ -249,6 +269,17 @@ class FileRecognizer internal constructor(private val model: Model, private var 
     fun setContext(context: RecognitionContext?) = synchronized(lock) {
         checkActive()
         applyFileContext(handle, context)
+    }
+    /**
+     * Bias the selected language decoder with up to 64 explicit words or phrases.
+     * Call before pushing audio. An empty list clears either form of context.
+     * Null score uses the native default (1.3). The native engine can skip phrases
+     * it cannot encode; recognition is not guaranteed.
+     */
+    @JvmOverloads
+    fun setContextPhrases(phrases: List<String>, score: Float? = null) = synchronized(lock) {
+        checkActive()
+        Native.fileSetContextPhrases(handle, encodeContextPhrases(phrases, score), score ?: 0f)
     }
     fun push(pcm: FloatArray): List<Word> = synchronized(lock) {
         checkActive()
