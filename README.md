@@ -39,7 +39,7 @@ In `app/build.gradle.kts`:
 
 ```kotlin
 dependencies {
-    implementation("io.github.cayde-6:tinyasr:0.1.2")
+    implementation("io.github.cayde-6:tinyasr:0.2.0")
 }
 ```
 
@@ -47,7 +47,7 @@ Kotlin/Java imports use `io.github.cayde6.tinyasr` (Java identifiers cannot cont
 
 ### 2. Provide the model files
 
-Choose an upstream [language pack](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) and the compatible VAD model. For English, Russian and Ukrainian, v0.1.2 uses these two files:
+Choose an upstream [language pack](https://huggingface.co/TelegramMessenger/TinyASR/tree/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models) and the compatible VAD model. For English, Russian and Ukrainian, v0.2.0 uses these two files:
 
 - [en-ru-uk.tzf.gz](https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/en-ru-uk.tzf.gz) — decompress to `en-ru-uk.tzf`.
 - [silero_vad.onnx.gz](https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/silero_vad.onnx.gz) — decompress to `silero_vad.onnx`.
@@ -71,7 +71,7 @@ import java.io.File
 
 fun transcribePcm(context: Context, pcmChunks: Iterable<FloatArray>): String {
     // Your app has already copied/downloaded the two decompressed files here.
-    val directory = File(context.filesDir, "tinyasr/0.1.2")
+    val directory = File(context.filesDir, "tinyasr/0.2.0")
     val asr = File(directory, "en-ru-uk.tzf")
     val vad = File(directory, "silero_vad.onnx")
 
@@ -116,7 +116,7 @@ Your app owns microphone permission, capture, audio conversion, cancellation and
 
 ## Context biasing (hotword hints)
 
-**Available on the current main branch when building from source; the published 0.1.2 AAR does not include this API.** Optional context is evaluated locally by the native decoder, not a separate language model or text replacement pass.
+**New in v0.2.0; the previous v0.1.2 AAR does not include this API.** Optional context is evaluated locally by the native decoder, not a separate language model or text replacement pass.
 
 ```kotlin
 import io.github.cayde6.tinyasr.RecognitionContext
@@ -169,11 +169,11 @@ and `recognizer.setContext(null)` with the same ownership and validation rules.
 
 ## Use the AAR directly (alternative)
 
-Instead of the Maven dependency, download `tinyasr-0.1.2.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases/tag/v0.1.2), put it in `app/libs/`, and add:
+Instead of the Maven dependency, download `tinyasr-0.2.0.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases/tag/v0.2.0), put it in `app/libs/`, and add:
 
 ```kotlin
 dependencies {
-    implementation(files("libs/tinyasr-0.1.2.aar"))
+    implementation(files("libs/tinyasr-0.2.0.aar"))
 }
 ```
 
@@ -181,7 +181,7 @@ A direct file dependency has no transitive dependency metadata. A Kotlin Android
 
 ## Developer verification tutorial
 
-**Optional: preparation runs on your development computer, not on the Android device.** This section provides a complete reproducible integration/smoke test using a small synthetic WAV and the public v0.1.2 dependency. Skip it if your app already has a model distribution and audio-input pipeline.
+**Optional: preparation runs on your development computer, not on the Android device.** This section provides a complete reproducible integration/smoke test using a small synthetic WAV and the v0.2.0 dependency. Skip it if your app already has a model distribution and audio-input pipeline.
 
 First create an Android app using the Gradle dependency in [Quick Start](#quick-start). The following examples assume its module is named `app`, Android API 23+ and a Kotlin 2.2+ compatible toolchain.
 
@@ -191,7 +191,7 @@ From **your Android application project's root**, run these commands in Bash (Gi
 
 ```sh
 HELPER="$(mktemp -d)"
-git clone --branch v0.1.2 --depth 1 https://github.com/cayde-6/TinyASRAndroid.git "$HELPER"
+git clone --branch v0.2.0 --depth 1 https://github.com/cayde-6/TinyASRAndroid.git "$HELPER"
 bash "$HELPER/Scripts/download-models.sh" en-ru-uk
 
 ASSETS=app/src/main/assets/tinyasr
@@ -241,7 +241,7 @@ object TinyASRQuickStart {
     // One versioned directory for this model revision; app owns caching policy.
     @Synchronized
     private fun assetFile(context: Context, name: String): File {
-        val directory = File(context.filesDir, "tinyasr/0.1.2")
+        val directory = File(context.filesDir, "tinyasr/0.2.0")
         check(directory.isDirectory || directory.mkdirs())
         val destination = File(directory, name)
         if (destination.isFile && destination.length() > 0) return destination
@@ -387,7 +387,7 @@ Start a supported Android emulator/device and run:
 ./gradlew :app:connectedDebugAndroidTest
 ```
 
-**Verified:** the complete tutorial code and instrumentation test above were built in a fresh consumer app against v0.1.2 and passed on an ARM64 Android 15 emulator, including first-use asset copying and a second run reusing the copied model files with Wi-Fi and mobile data disabled.
+**Verified:** the complete tutorial code and instrumentation test above were built in a fresh consumer app against the previous v0.1.2 release and passed on an ARM64 Android 15 emulator, including first-use asset copying and a second run reusing the copied model files with Wi-Fi and mobile data disabled.
 
 The test itself uses no microphone permission or internet access: it uses the downloaded model and packaged synthetic speech offline. Initial model/dependency downloads require network access. Your app owns first-run downloads (if you choose that distribution model), storage location, checksum/version validation, cache cleanup, background work, microphone permission and capture. For production, validate model downloads and install them atomically; the example only copies trusted bundled assets. Reuse a loaded Model for repeated recognition if appropriate, and close it when no longer needed.
 
@@ -403,7 +403,7 @@ export ANDROID_HOME=/path/to/Android/Sdk
 ./gradlew :tinyasr:assembleRelease
 ```
 
-Gradle invokes `Scripts/build-native.sh`, which fetches the pinned upstream source, compiles both Rust Android targets, links JNI with NDK Clang and writes native libraries to `.native/jniLibs`. This directory is ignored by Git. The AAR is at `tinyasr/build/outputs/aar/tinyasr-release.aar`. Run `./gradlew :tinyasr:publishReleasePublicationToStagingRepository` to generate the Maven-format repository in `tinyasr/build/maven-repository`, or `./gradlew :tinyasr:publishReleasePublicationToMavenLocal` for the optional local Maven artifact `io.github.cayde-6:tinyasr:0.1.2`.
+Gradle invokes `Scripts/build-native.sh`, which fetches the pinned upstream source, compiles both Rust Android targets, links JNI with NDK Clang and writes native libraries to `.native/jniLibs`. This directory is ignored by Git. The AAR is at `tinyasr/build/outputs/aar/tinyasr-release.aar`. Run `./gradlew :tinyasr:publishReleasePublicationToStagingRepository` to generate the Maven-format repository in `tinyasr/build/maven-repository`, or `./gradlew :tinyasr:publishReleasePublicationToMavenLocal` for the optional local Maven artifact `io.github.cayde-6:tinyasr:0.2.0`.
 
 ## Instrumentation tests
 
