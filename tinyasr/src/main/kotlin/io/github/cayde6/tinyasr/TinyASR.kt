@@ -17,6 +17,43 @@ data class Word(val text: String, val start: Double, val end: Double, val join: 
     }
 }
 
+/**
+ * Optional, local decoder bias towards likely names or specialized terms in the selected
+ * recognition language. Title has highest priority, followed by caption and description.
+ * The native engine extracts rare/OOV candidates, filters common words and may ignore hints
+ * it cannot encode. This is not exact vocabulary injection or a guarantee of recognition.
+ *
+ * A null score uses the native default. An explicit score must be finite and positive;
+ * stronger bias may increase incorrect guesses. All-null or blank text clears biasing.
+ */
+data class RecognitionContext @JvmOverloads constructor(
+    val title: String? = null,
+    val description: String? = null,
+    val caption: String? = null,
+    val score: Float? = null
+) {
+    init {
+        require(score == null || (score.isFinite() && score > 0f)) {
+            "Context score must be finite and positive"
+        }
+        listOfNotNull(title, description, caption).forEach {
+            require('\u0000' !in it) { "NUL is not allowed in context text" }
+        }
+    }
+
+    companion object {
+        /**
+         * Convenience for likely words or phrases, sent as prioritized title text.
+         * Extraction and tokenization are still performed by the native engine;
+         * supplying a phrase does not force it to appear in the transcript.
+         */
+        @JvmStatic
+        @JvmOverloads
+        fun hotwords(words: List<String>, score: Float? = null): RecognitionContext =
+            RecognitionContext(title = words.joinToString(" | "), score = score)
+    }
+}
+
 /** A streaming event; Replace can supersede earlier committed words. */
 sealed interface RecognitionEvent {
     data class Commit(val words: List<Word>) : RecognitionEvent
@@ -49,6 +86,14 @@ private fun decodeEvents(bytes: ByteArray): List<RecognitionEvent> {
 private fun cString(value: String): ByteArray {
     require('\u0000' !in value) { "NUL is not allowed" }
     return value.toByteArray(Charsets.UTF_8)
+}
+private fun applyStreamContext(handle: Long, context: RecognitionContext?) {
+    Native.streamSetContext(handle, context?.title?.let(::cString), context?.description?.let(::cString),
+        context?.caption?.let(::cString), context?.score ?: 0f)
+}
+private fun applyFileContext(handle: Long, context: RecognitionContext?) {
+    Native.fileSetContext(handle, context?.title?.let(::cString), context?.description?.let(::cString),
+        context?.caption?.let(::cString), context?.score ?: 0f)
 }
 private fun validatePcm(pcm: FloatArray) {
     require(pcm.all { it.isFinite() && it in -1f..1f }) { "Expected finite mono 16 kHz PCM in [-1, 1]" }
@@ -92,21 +137,44 @@ class Model @JvmOverloads constructor(
 
     @JvmOverloads
     fun makeStreamingRecognizer(language: String, beamWidth: Int = 4, lowCpu: Boolean = false): StreamingRecognizer =
-        synchronized(lock) {
-            check(!closed) { "Model is closed" }
-            validateBeam(beamWidth)
-            val handle = Native.createStream(nativeHandle, cString(language), beamWidth, lowCpu)
-            check(handle != 0L)
-            children++
-            StreamingRecognizer(this, handle)
+        makeStreamingRecognizer(language, beamWidth, lowCpu, context = null)
+
+    /** Create a live recognizer with context applied before any audio is processed. */
+    @JvmOverloads
+    fun makeStreamingRecognizer(
+        language: String, beamWidth: Int = 4, lowCpu: Boolean = false, context: RecognitionContext?
+    ): StreamingRecognizer = synchronized(lock) {
+        check(!closed) { "Model is closed" }
+        validateBeam(beamWidth)
+        val handle = Native.createStream(nativeHandle, cString(language), beamWidth, lowCpu)
+        check(handle != 0L)
+        try {
+            if (context != null) applyStreamContext(handle, context)
+        } catch (error: Throwable) {
+            Native.freeStream(handle)
+            throw error
         }
+        children++
+        StreamingRecognizer(this, handle)
+    }
 
     @JvmOverloads
-    fun makeFileRecognizer(language: String, beamWidth: Int = 4): FileRecognizer = synchronized(lock) {
+    fun makeFileRecognizer(language: String, beamWidth: Int = 4): FileRecognizer =
+        makeFileRecognizer(language, beamWidth, context = null)
+
+    /** Create a file recognizer with context applied before any audio is processed. */
+    @JvmOverloads
+    fun makeFileRecognizer(language: String, beamWidth: Int = 4, context: RecognitionContext?): FileRecognizer = synchronized(lock) {
         check(!closed) { "Model is closed" }
         validateBeam(beamWidth)
         val handle = Native.createFile(nativeHandle, cString(language), beamWidth)
         check(handle != 0L)
+        try {
+            if (context != null) applyFileContext(handle, context)
+        } catch (error: Throwable) {
+            Native.freeFile(handle)
+            throw error
+        }
         children++
         FileRecognizer(this, handle)
     }
@@ -136,6 +204,16 @@ class StreamingRecognizer internal constructor(private val model: Model, private
         check(handle != 0L) { "Recognizer is closed" }
         check(!finished) { "Recognition already finished" }
     }
+    /**
+     * Replace the session's context for subsequent full-context re-decodes.
+     * Call before the first push for consistent behavior; null clears the hints.
+     * Previously delivered events are not replayed or guaranteed to change.
+     * Throws if finished or closed.
+     */
+    fun setContext(context: RecognitionContext?) = synchronized(lock) {
+        checkActive()
+        applyStreamContext(handle, context)
+    }
     fun push(pcm: FloatArray): List<RecognitionEvent> = synchronized(lock) {
         checkActive()
         validatePcm(pcm)
@@ -162,6 +240,15 @@ class FileRecognizer internal constructor(private val model: Model, private var 
     private fun checkActive() {
         check(handle != 0L) { "Recognizer is closed" }
         check(!finished) { "Recognition already finished" }
+    }
+    /**
+     * Replace this file recognizer's context for subsequent decoding.
+     * Call before the first push for consistent behavior; null clears the hints.
+     * Previously delivered words are not replayed or changed. Throws if finished or closed.
+     */
+    fun setContext(context: RecognitionContext?) = synchronized(lock) {
+        checkActive()
+        applyFileContext(handle, context)
     }
     fun push(pcm: FloatArray): List<Word> = synchronized(lock) {
         checkActive()

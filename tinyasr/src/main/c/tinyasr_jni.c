@@ -66,6 +66,29 @@ static char *c_string(JNIEnv *env, jbyteArray value) {
     return buffer;
 }
 
+/* Convert all context strings before mutating the recognizer. The setters copy/extract
+ * the UTF-8 context during the native call; no JVM-owned array or pointer is retained. */
+typedef struct {
+    char *title;
+    char *description;
+    char *caption;
+} context_strings;
+
+static void free_context(context_strings *c) {
+    free(c->title); free(c->description); free(c->caption);
+}
+
+static int read_context(JNIEnv *env, jbyteArray title, jbyteArray description,
+                        jbyteArray caption, context_strings *c) {
+    c->title = c_string(env, title);
+    if (title && !c->title) return 0;
+    c->description = c_string(env, description);
+    if (description && !c->description) return 0;
+    c->caption = c_string(env, caption);
+    if (caption && !c->caption) return 0;
+    return !(*env)->ExceptionCheck(env);
+}
+
 JNI_FN(jint, version)(JNIEnv *env, jobject self) {
     IGNORE(env); IGNORE(self);
     return (jint)tinyasr_version();
@@ -135,6 +158,15 @@ JNI_FN(jlong, createStream)(JNIEnv *env, jobject self, jlong model, jbyteArray l
     if (!session) fail(env, "java/lang/IllegalArgumentException", error);
     return LONG_PTR(session);
 }
+JNI_FN(void, streamSetContext)(JNIEnv *env, jobject self, jlong handle,
+                               jbyteArray title, jbyteArray description, jbyteArray caption, jfloat score) {
+    IGNORE(self);
+    context_strings c = {0};
+    if (read_context(env, title, description, caption, &c)) {
+        tinyasr_session_set_context(HANDLE(tinyasr_session, handle), c.title, c.description, c.caption, score);
+    }
+    free_context(&c);
+}
 JNI_FN(jbyteArray, streamPush)(JNIEnv *env, jobject self, jlong handle, jfloatArray input) {
     IGNORE(self);
     jsize length = (*env)->GetArrayLength(env, input);
@@ -164,6 +196,15 @@ JNI_FN(jlong, createFile)(JNIEnv *env, jobject self, jlong model, jbyteArray lan
     free(lang);
     if (!file) fail(env, "java/lang/IllegalArgumentException", error);
     return LONG_PTR(file);
+}
+JNI_FN(void, fileSetContext)(JNIEnv *env, jobject self, jlong handle,
+                             jbyteArray title, jbyteArray description, jbyteArray caption, jfloat score) {
+    IGNORE(self);
+    context_strings c = {0};
+    if (read_context(env, title, description, caption, &c)) {
+        tinyasr_file_set_context(HANDLE(tinyasr_file, handle), c.title, c.description, c.caption, score);
+    }
+    free_context(&c);
 }
 JNI_FN(void, filePush)(JNIEnv *env, jobject self, jlong handle, jfloatArray input) {
     IGNORE(self);

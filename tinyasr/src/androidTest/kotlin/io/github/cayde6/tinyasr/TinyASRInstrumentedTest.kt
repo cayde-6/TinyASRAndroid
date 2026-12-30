@@ -5,6 +5,7 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class TinyASRInstrumentedTest {
@@ -96,11 +97,106 @@ class TinyASRInstrumentedTest {
         }
     }
 
+    @Test fun contextValidation() {
+        for (score in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
+            assertThrows(IllegalArgumentException::class.java) { RecognitionContext(score = score) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { RecognitionContext(title = "a\u0000b") }
+        assertThrows(IllegalArgumentException::class.java) { RecognitionContext(description = "a\u0000b") }
+        assertThrows(IllegalArgumentException::class.java) { RecognitionContext(caption = "a\u0000b") }
+        assertThrows(IllegalArgumentException::class.java) { RecognitionContext.hotwords(listOf("a\u0000b")) }
+        assertNull(RecognitionContext().score)
+        assertEquals("Xcode | TestFlight", RecognitionContext.hotwords(listOf("Xcode", "TestFlight")).title)
+    }
+
+    @Test fun contextFileRecognitionAndClear() {
+        assumeTrue("Generate the optional context fixture with Scripts/make-context-fixture.sh",
+            context.assets.list("")?.contains("context.pcm") == true)
+        val audio = pcm("context.pcm")
+        val hint = RecognitionContext.hotwords(listOf("unit tests", "Xcode", "benchmark", "build", "TestFlight"))
+        loadModel().use { model ->
+            fun recognize(context: RecognitionContext?, clear: Boolean = false, setAfterCreation: Boolean = false): String =
+                model.makeFileRecognizer("ru", context = if (setAfterCreation) null else context).use { recognizer ->
+                    if (setAfterCreation) recognizer.setContext(context)
+                    if (clear) {
+                        // Full Unicode, including supplementary characters, passes the UTF-8 JNI boundary.
+                        recognizer.setContext(RecognitionContext("Разработка 🎙️", "Описание", "Xcode"))
+                        recognizer.setContext(null)
+                    }
+                    val words = recognizer.push(audio) + recognizer.finish()
+                    assertTrue(words.isNotEmpty())
+                    assertTrue(words.all { it.end >= it.start && it.start >= 0 })
+                    assertThrows(IllegalStateException::class.java) { recognizer.setContext(hint) }
+                    Word.render(words)
+                }
+            val baseline = recognize(null)
+            val biased = recognize(hint)
+            val updated = recognize(hint.copy(score = 1.3f), setAfterCreation = true)
+            val cleared = recognize(hint, clear = true)
+            println("TinyASR file context baseline=$baseline; biased=$biased; cleared=$cleared")
+            // This is a pinned synthetic fixture, not a generic accuracy guarantee.
+            assertNotEquals("Context must actually influence the decoder", baseline, biased)
+            assertTrue("Expected terms in $biased", listOf("unit tests", "xcode", "benchmark", "build", "testflight")
+                .all { biased.lowercase().contains(it) })
+            assertEquals("The setter must apply context independently of the constructor", biased, updated)
+            assertEquals("Clearing context before audio must restore the baseline", baseline, cleared)
+            assertEquals("Context must not leak into new recognizers", baseline, recognize(null))
+        }
+    }
+
+    @Test fun contextStreamingRecognitionAndClear() {
+        assumeTrue("Generate the optional context fixture with Scripts/make-context-fixture.sh",
+            context.assets.list("")?.contains("context.pcm") == true)
+        val audio = pcm("context.pcm")
+        val hint = RecognitionContext.hotwords(listOf("unit tests", "Xcode", "benchmark", "build", "TestFlight"))
+        loadModel().use { model ->
+            fun recognize(context: RecognitionContext?, clear: Boolean = false, setAfterCreation: Boolean = false): String =
+                model.makeStreamingRecognizer("ru", context = if (setAfterCreation) null else context).use { stream ->
+                    if (setAfterCreation) stream.setContext(context)
+                    if (clear) {
+                        stream.setContext(RecognitionContext("Разработка 🎙️", "Описание", "Xcode"))
+                        stream.setContext(RecognitionContext())
+                    }
+                    val words = mutableListOf<Word>()
+                    fun collect(events: List<RecognitionEvent>) {
+                        events.forEach {
+                            when (it) {
+                                is RecognitionEvent.Commit -> words += it.words
+                                is RecognitionEvent.Replace -> { words.clear(); words += it.words }
+                                else -> Unit
+                            }
+                        }
+                    }
+                    for (start in audio.indices step 3200)
+                        collect(stream.push(audio.copyOfRange(start, minOf(start + 3200, audio.size))))
+                    collect(stream.finish())
+                    assertTrue(words.isNotEmpty())
+                    assertTrue(words.all { it.end >= it.start && it.start >= 0 })
+                    assertThrows(IllegalStateException::class.java) { stream.setContext(hint) }
+                    Word.render(words)
+                }
+            val baseline = recognize(null)
+            val biased = recognize(hint)
+            val updated = recognize(hint.copy(score = 1.3f), setAfterCreation = true)
+            val cleared = recognize(hint, clear = true)
+            println("TinyASR stream context baseline=$baseline; biased=$biased; cleared=$cleared")
+            // This is a pinned synthetic fixture, not a generic accuracy guarantee.
+            assertNotEquals("Context must actually influence the decoder", baseline, biased)
+            assertTrue("Expected terms in $biased", listOf("unit tests", "xcode", "benchmark", "build", "testflight")
+                .all { biased.lowercase().contains(it) })
+            assertEquals("The setter must apply context independently of the constructor", biased, updated)
+            assertEquals("Clearing context before audio must restore the baseline", baseline, cleared)
+            assertEquals("Context must not leak into new recognizers", baseline, recognize(null))
+        }
+    }
+
     @Test fun invalidPcmAndCloseLifecycle() {
         val model = loadModel()
         val stream = model.makeStreamingRecognizer("en")
         model.close()
         assertThrows(IllegalStateException::class.java) { model.makeFileRecognizer("en") }
+        stream.setContext(RecognitionContext.hotwords(listOf("TinyASR", "разработка 🎙️")))
+        stream.setContext(null)
         assertThrows(IllegalArgumentException::class.java) { stream.push(floatArrayOf(Float.NaN)) }
         assertThrows(IllegalArgumentException::class.java) { stream.push(floatArrayOf(1.1f)) }
         assertTrue(stream.push(floatArrayOf()).isEmpty())
@@ -110,6 +206,7 @@ class TinyASRInstrumentedTest {
         stream.close()
         model.close()
         assertThrows(IllegalStateException::class.java) { stream.finish() }
+        assertThrows(IllegalStateException::class.java) { stream.setContext(null) }
     }
 
     @Test fun multipleRecognizersRetainModelIndependently() {
@@ -122,5 +219,6 @@ class TinyASRInstrumentedTest {
             val output = it.push(pcm()) + it.finish()
             checkText(output)
         }
+        assertThrows(IllegalStateException::class.java) { file.setContext(null) }
     }
 }

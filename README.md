@@ -114,6 +114,59 @@ The event callback receives `Commit` (append final words), `Replace` (replace pr
 
 Your app owns microphone permission, capture, audio conversion, cancellation and model download/storage lifecycle. All inference calls are synchronous; the app decides how to schedule them. Reuse a loaded Model where appropriate. `close()` is idempotent; `finish()` can be called only once. Closing a model prevents creating new recognizers but does not invalidate existing recognizers. Close all recognizers to release native model memory. Calls on one recognizer are serialized; do not mutate the PCM array while a call is running. Different recognizers may share a model. Optional model constructor parameters: paragraph file and native worker count (default 1). See `model.languages` and `model.chunkMs`.
 
+## Context biasing (hotword hints)
+
+**Available on the current main branch when building from source; the published 0.1.2 AAR does not include this API.** Optional context is evaluated locally by the native decoder, not a separate language model or text replacement pass.
+
+```kotlin
+import io.github.cayde6.tinyasr.RecognitionContext
+
+val hints = RecognitionContext.hotwords(listOf("Xcode", "Jetpack Compose", "TestFlight"))
+model.makeFileRecognizer(language = "ru", context = hints).use { recognizer ->
+    val words = mutableListOf<Word>()
+    for (pcm in pcmChunks) words += recognizer.push(pcm)
+    words += recognizer.finish()
+    val transcript = Word.render(words)
+}
+
+// The same context API is available for streaming.
+model.makeStreamingRecognizer(language = "ru", context = hints).use { stream ->
+    // Use relevant metadata instead of (or in addition to) hotword hints.
+    stream.setContext(RecognitionContext(
+        title = "Engineering sync",
+        description = "We are discussing SwiftUI and Kotlin.",
+        caption = "TestFlight and release builds"
+    ))
+    // Passing null clears the session's context. Apply before the first push.
+    stream.setContext(null)
+    // Feed chunks as described above.
+}
+```
+
+Context text can be supplied via `title` (highest priority), `caption` and `description`.
+The `hotwords` helper sends terms as prioritized title text; native extraction filters out
+common vocabulary and retains a bounded set of rare words/phrases that can be encoded.
+A null `score` selects the pinned native default (1.3 per BPE token). An explicit
+score must be positive and finite; stronger bias can introduce wrong guesses.
+Embedded NUL is rejected. Context is per recognizer, may be replaced or cleared while active,
+and applies to later decoding (streaming full-context re-decodes), not an immediate
+rewrite of previously emitted words. Apply before the first audio chunk for consistent results.
+An all-blank context also clears the hints. Finished or closed recognizers reject updates.
+
+The model still requires one explicit language; this is **not** multilingual auto-detection,
+forced spelling, exact vocabulary injection or a guarantee that all supplied terms will be recognized.
+The language pack and acoustic evidence still constrain transcription. For reliable app integration,
+evaluate hints against your own representative audio.
+
+A model-backed regression using the Russian synthetic sentence with English technical terms
+verified that context restored canonical spellings (Xcode, Benchmark, TestFlight) in both file and
+streaming modes on an API 35 arm64 emulator, and clearing context restored the original transcript.
+This is a small, selected functional test, not a standalone multilingual accuracy or performance benchmark.
+
+Java callers can use `RecognitionContext.hotwords(Arrays.asList("Xcode", "TestFlight"))`,
+`model.makeFileRecognizer("ru", hints)`, `model.makeStreamingRecognizer("ru", hints)`
+and `recognizer.setContext(null)` with the same ownership and validation rules.
+
 ## Use the AAR directly (alternative)
 
 Instead of the Maven dependency, download `tinyasr-0.1.2.aar` from the [GitHub release](https://github.com/cayde-6/TinyASRAndroid/releases/tag/v0.1.2), put it in `app/libs/`, and add:
@@ -356,13 +409,17 @@ Gradle invokes `Scripts/build-native.sh`, which fetches the pinned upstream sour
 
 ```sh
 Scripts/download-models.sh en-ru-uk
+# Optional on macOS (Milena TTS voice and ffmpeg required):
+Scripts/make-context-fixture.sh
 # Start an Android API 23+ emulator or connect a supported device first.
 ./gradlew :tinyasr:connectedDebugAndroidTest
 ```
 
-Tests exercise native model load, supported languages, invalid language/PCM, streaming and file transcription using synthetic English and Russian speech, Unicode model paths, timed words, post-finish and resource lifetime. Models are test APK assets only, and never included in the release AAR. These are functional regression tests, not WER/accuracy measurements.
+Tests exercise native model load, supported languages, invalid language/PCM, streaming and file transcription using synthetic English and Russian speech, Unicode model paths, timed words, post-finish and resource lifetime. The context API tests validate scores and NUL rejection, Unicode JNI context, file/streaming context and clearing, per-recognizer lifecycle, and model-backed synthetic recognition. The two context speech regression tests optionally use a locally generated, git-ignored synthetic fixture; they skip if it is absent. The validation and lifecycle tests still run. Do not redistribute the generated voice audio. Models are test APK assets only, and never included in the release AAR. These are functional regression tests, not WER/accuracy measurements.
 
 Initial release verification (2026-12-29): 8/8 instrumentation tests passed on the Android 15 (API 35) arm64 emulator on Apple silicon. The release AAR was built for both ABIs, and ELF LOAD segments were checked for 16 KiB alignment. A physical Android device and execution on x86_64 have not been tested.
+
+Context API verification (2026-12-30, source build): 11/11 instrumentation tests passed with the optional fixture generated locally on an Android 15 (API 35) arm64 emulator on Apple silicon. Context improved canonical spellings in the selected mix06 synthetic fixture (2/5 → 5/5 terms in both file and streaming recognition), updating via the setter matched the constructor, clearing restored the baseline, and new recognizers were unaffected. The release AAR was rebuilt for both ABIs and JNI exports/16 KiB ELF LOAD alignment were verified. No physical device or x86_64 inference was tested.
 
 ## Performance benchmark
 
