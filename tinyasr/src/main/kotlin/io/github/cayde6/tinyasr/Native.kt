@@ -21,4 +21,7 @@ internal object Native {
     external fun fileFinish(handle: Long)
     external fun fileNext(handle: Long): ByteArray?
     external fun freeFile(handle: Long)
+    external fun lidLoad(model: ByteArray, vad: ByteArray, threads: Int): Long
+    external fun lidFree(handle: Long)
+    external fun lidDetect(handle: Long, pcm: FloatArray, candidates: ByteArray): ByteArray
 }

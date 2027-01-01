@@ -1,8 +1,10 @@
 #include <jni.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "tinyasr.h"
+#include "tinylid.h"
 
 #define JNI_FN(type, name) JNIEXPORT type JNICALL Java_io_github_cayde6_tinyasr_Native_##name
 #define IGNORE(x) ((void)(x))
@@ -276,4 +278,76 @@ JNI_FN(jbyteArray, fileNext)(JNIEnv *env, jobject self, jlong handle) {
 JNI_FN(void, freeFile)(JNIEnv *env, jobject self, jlong handle) {
     IGNORE(env); IGNORE(self);
     tinyasr_file_free(HANDLE(tinyasr_file, handle));
+}
+JNI_FN(jlong, lidLoad)(JNIEnv *env, jobject self, jbyteArray model, jbyteArray vad, jint threads) {
+    IGNORE(self);
+    if (!model || !vad) {
+        fail(env, "java/lang/IllegalArgumentException", "Missing tinylid model or VAD");
+        return 0;
+    }
+    jsize model_len = (*env)->GetArrayLength(env, model);
+    jbyte *model_bytes = (*env)->GetByteArrayElements(env, model, NULL);
+    if (!model_bytes) return 0;
+    TinylidModel *lid = tinylid_load((const uint8_t *)model_bytes, (size_t)model_len);
+    (*env)->ReleaseByteArrayElements(env, model, model_bytes, JNI_ABORT);
+    if (!lid) {
+        fail(env, "java/lang/IllegalArgumentException", "Invalid tinylid model");
+        return 0;
+    }
+    jsize vad_len = (*env)->GetArrayLength(env, vad);
+    jbyte *vad_bytes = (*env)->GetByteArrayElements(env, vad, NULL);
+    if (!vad_bytes) {
+        tinylid_free(lid);
+        return 0;
+    }
+    int32_t vad_rc = tinylid_set_vad(lid, (const uint8_t *)vad_bytes, (size_t)vad_len);
+    (*env)->ReleaseByteArrayElements(env, vad, vad_bytes, JNI_ABORT);
+    if (vad_rc != 0) {
+        tinylid_free(lid);
+        fail(env, "java/lang/IllegalArgumentException", "Invalid Silero VAD for tinylid");
+        return 0;
+    }
+    if (threads > 0) tinylid_set_threads(lid, (uint32_t)threads);
+    return LONG_PTR(lid);
+}
+JNI_FN(void, lidFree)(JNIEnv *env, jobject self, jlong handle) {
+    IGNORE(env); IGNORE(self);
+    if (handle) tinylid_free(HANDLE(TinylidModel, handle));
+}
+JNI_FN(jbyteArray, lidDetect)(JNIEnv *env, jobject self, jlong handle, jfloatArray pcm, jbyteArray candidates) {
+    IGNORE(self);
+    TinylidModel *lid = HANDLE(TinylidModel, handle);
+    if (!lid || !pcm || !candidates) {
+        fail(env, "java/lang/IllegalArgumentException", "Invalid tinylid detect arguments");
+        return NULL;
+    }
+    jsize length = (*env)->GetArrayLength(env, pcm);
+    if (length <= 0) return (*env)->NewByteArray(env, 0);
+    char *cand = c_string(env, candidates);
+    if (!cand) return NULL;
+    jfloat *samples = (*env)->GetFloatArrayElements(env, pcm, NULL);
+    if (!samples) {
+        free(cand);
+        return NULL;
+    }
+    char language[64] = {0};
+    float probability = 0.0f;
+    int32_t rc = tinylid_detect(lid, (const float *)samples, (size_t)length, cand, language,
+                                sizeof(language), &probability);
+    (*env)->ReleaseFloatArrayElements(env, pcm, samples, JNI_ABORT);
+    free(cand);
+    if (rc < 0) {
+        fail(env, "java/lang/IllegalStateException", "tinylid_detect failed");
+        return NULL;
+    }
+    if (rc == 0) return (*env)->NewByteArray(env, 0);
+    char output[96];
+    int written = snprintf(output, sizeof(output), "%s\n%.6f", language, (double)probability);
+    if (written <= 0 || (size_t)written >= sizeof(output)) {
+        fail(env, "java/lang/IllegalStateException", "Invalid tinylid output");
+        return NULL;
+    }
+    jbyteArray result = (*env)->NewByteArray(env, (jsize)written);
+    if (result) (*env)->SetByteArrayRegion(env, result, 0, written, (const jbyte *)output);
+    return result;
 }

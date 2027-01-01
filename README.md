@@ -5,7 +5,7 @@ An independent Kotlin/JNI wrapper for Telegram's [TinyASR](https://github.com/dk
 - Android API 23+, arm64-v8a and x86_64 (emulator).
 - Quantized multilingual models (~30–38 MiB per compressed language pack, upstream figures; weights downloaded separately).
 - Live streaming and recorded PCM recognition with typed events and word/character timestamps.
-- The API v10 requires an explicit language; no network, automatic language detection, or microphone permission is built in.
+- The API v10 recognizer requires an explicit language; an optional spoken language identifier (`LanguageIdentifier`, upstream `tinylid`) is included. No network or microphone permission is built in.
 - Java/Kotlin resource ownership via `Closeable`; independent recognizers retain their model until they are closed.
 - No external inference dependencies; JNI links the upstream Rust runtime statically. A Kotlin 2.2+ compatible toolchain and Kotlin standard library are required.
 
@@ -114,6 +114,26 @@ The event callback receives `Commit` (append final words), `Replace` (replace pr
 
 Your app owns microphone permission, capture, audio conversion, cancellation and model download/storage lifecycle. All inference calls are synchronous; the app decides how to schedule them. Reuse a loaded Model where appropriate. `close()` is idempotent; `finish()` can be called only once. Closing a model prevents creating new recognizers but does not invalidate existing recognizers. Close all recognizers to release native model memory. Calls on one recognizer are serialized; do not mutate the PCM array while a call is running. Different recognizers may share a model. Optional model constructor parameters: paragraph file and native worker count (default 1). See `model.languages` and `model.chunkMs`.
 
+## Spoken language identification (tinylid)
+
+The library also exposes upstream `tinylid` (78 languages, ~3.9 MB model) to detect the language of mono 16 kHz float PCM in `[-1, 1]`. The identifier uses the supplied Silero VAD to ignore silence/noise and considers the first 30 seconds of audio. The `tinylid.bin` model (upstream `models/tinylid.bin.gz`, separate from the v10 ASR pack) must be provided by the app just like the ASR and VAD files.
+
+```kotlin
+import io.github.cayde6.tinyasr.LanguageIdentifier
+
+val candidates = listOf("en", "it", "es")
+LanguageIdentifier(lidModelFile, vadFile).use { identifier ->
+    val detected = identifier.detect(pcm16k, candidates)
+    if (detected != null) {
+        model.makeStreamingRecognizer(detected.language).use { stream ->
+            // push PCM and handle RecognitionEvents as usual
+        }
+    }
+}
+```
+
+`detect` returns the likeliest candidate with its probability, or `null` when no speech or no known candidate is found. Candidate codes are the same language codes used by TinyASR model packs, so `detected.language` can be passed directly to `makeFileRecognizer`/`makeStreamingRecognizer` (which still require one explicit language). The identifier is `Closeable`, calls are serialized, and inference runs synchronously on the calling thread. A few seconds of speech are recommended before calling `detect`; short or noisy utterances may be ambiguous, so callers can use the returned probability or retry with more audio.
+
 ## Context biasing (hotword hints)
 
 **Explicit phrase lists are new in v0.3.0; text-based context remains compatible with v0.2.0.** Optional context is evaluated locally by the native decoder, not a separate language model or text replacement pass.
@@ -177,8 +197,7 @@ and applies to later decoding (streaming full-context re-decodes), not an immedi
 rewrite of previously emitted words. Apply before the first audio chunk for consistent results.
 An all-blank context also clears the hints. Finished or closed recognizers reject updates.
 
-The model still requires one explicit language; this is **not** multilingual auto-detection,
-forced spelling, exact vocabulary injection or a guarantee that all supplied terms will be recognized.
+The recognizer still requires one explicit language (use `LanguageIdentifier` to detect it when needed); context biasing is **not** forced spelling, exact vocabulary injection or a guarantee that all supplied terms will be recognized.
 The language pack and acoustic evidence still constrain transcription. For reliable app integration,
 evaluate hints against your own representative audio.
 
